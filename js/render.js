@@ -45,20 +45,49 @@ export function textHeight(text, width, size) {
 
 const outlines = new WeakMap();
 
-function refine(pts, spacing) {
+function turn(pts, i, reach) {
+  const [x, y] = pts[i];
+  let a = i;
+  let b = i;
+  while (a > 0 && Math.hypot(pts[a][0] - x, pts[a][1] - y) < reach) a--;
+  while (b < pts.length - 1 && Math.hypot(pts[b][0] - x, pts[b][1] - y) < reach) b++;
+  const ux = x - pts[a][0], uy = y - pts[a][1], vx = pts[b][0] - x, vy = pts[b][1] - y;
+  const length = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+  return length ? (ux * vx + uy * vy) / length : 1;
+}
+
+function corners(pts, reach) {
+  const cos = pts.map((_, i) => turn(pts, i, reach));
+  const found = new Set();
+  for (let i = 1; i < pts.length - 1; i++) {
+    if (cos[i] >= 0.25) continue;
+    let best = i;
+    while (i + 1 < pts.length - 1 && cos[i + 1] < 0.25) {
+      i++;
+      if (cos[i] < cos[best]) best = i;
+    }
+    found.add(best);
+  }
+  return found;
+}
+
+function refine(pts, width) {
+  const sharp = corners(pts, width);
   let out = pts;
   for (let pass = 0; pass < 2; pass++) {
-    out = out.map((p, i) => (i === 0 || i === out.length - 1 ? p
+    out = out.map((p, i) => (i === 0 || i === out.length - 1 || sharp.has(i) ? p
       : p.map((v, k) => (out[i - 1][k] + 2 * v + out[i + 1][k]) / 4)));
   }
+  const spacing = width * 0.35;
+  const near = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < spacing;
   const kept = [out[0]];
-  for (const p of out.slice(1, -1)) {
-    if (Math.hypot(p[0] - kept.at(-1)[0], p[1] - kept.at(-1)[1]) >= spacing) kept.push(p);
-  }
-  if (out.length > 1) {
-    const end = out.at(-1);
-    if (kept.length > 1 && Math.hypot(end[0] - kept.at(-1)[0], end[1] - kept.at(-1)[1]) < spacing) kept.pop();
-    kept.push(end);
+  let locked = true;
+  for (let i = 1; i < out.length; i++) {
+    const must = sharp.has(i) || i === out.length - 1;
+    if (!must && near(out[i], kept.at(-1))) continue;
+    if (must && !locked && near(out[i], kept.at(-1))) kept.pop();
+    kept.push(out[i]);
+    locked = must;
   }
   return kept;
 }
@@ -66,11 +95,11 @@ function refine(pts, spacing) {
 function penPath({ pts, size }) {
   const width = size * 0.95;
   const k = 16 / width;
-  const outline = getStroke(refine(pts, width * 0.4).map(([x, y, p]) => [x * k, y * k, p]), {
+  const outline = getStroke(refine(pts, width).map(([x, y, p]) => [x * k, y * k, p]), {
     size: 16,
-    thinning: 0.35,
+    thinning: 0.45,
     smoothing: 0.5,
-    streamline: 0.3,
+    streamline: 0,
     simulatePressure: false,
     last: true
   }).map(([x, y]) => [x / k, y / k]);
