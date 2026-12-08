@@ -3,24 +3,31 @@ import * as sync from './sync.js';
 import * as pdf from './pdf.js';
 import { pagesOf, itemsOf, recordingsOf, newPage, pdfPages } from './model.js';
 import { drawItem, drawStroke, drawTemplate, textHeight, FONT } from './render.js';
-import { bounds, hits, densify, dist, inPolygon, outline, transform } from './geometry.js';
+import { bounds, hits, densify, dist, transform, cluster } from './geometry.js';
 import { createRecorder, createPlayer } from './audio.js';
 import { exportDoc, exportImage, pageCanvas } from './export.js';
 import { el, uid, toast, confirmDialog, choose, pickFile, debounce, download } from './util.js';
 import { syncBadge } from './status.js';
 
-const TOOLS = [['pen', '펜'], ['hl', '형광펜'], ['eraser', '지우개'], ['lasso', '선택'], ['shape', '도형'], ['text', '글상자'], ['hand', '이동']];
+const TOOLS = [['pen', '펜'], ['hl', '형광펜'], ['eraser', '지우개'], ['shape', '도형'], ['text', '글상자']];
 const COLORS = ['#111827', '#dc2626', '#2563eb', '#16a34a', '#9333ea', '#ea580c', '#facc15', '#ffffff'];
+const PEN_SIZE = 2;
+const PAGE_GAP = 18;
+const MARGIN = 12;
+const GROUP_GAP = 12;
 const prefs = {
   tool: 'pen',
   color: '#111827',
   hlColor: '#facc15',
   size: 2,
+  hlSize: 2,
+  eraserSize: 10,
   shape: 'line',
   eraser: 'object',
   finger: false,
   ...JSON.parse(localStorage.getItem('gn.prefs') || '{}')
 };
+if (!TOOLS.some(([id]) => id === prefs.tool)) prefs.tool = null;
 const savePrefs = () => localStorage.setItem('gn.prefs', JSON.stringify(prefs));
 let clipboard = [];
 
@@ -34,8 +41,17 @@ export function openEditor(root, docId, startPage) {
   let page = pagesOf(docId).find((p) => p.id === startPage) ?? pagesOf(docId)[0];
   let gesture = null;
   let selection = new Set();
+  let selectionPage = null;
   let preview = null;
-  let background = null;
+  let layout = [];
+  let content = { w: 0, h: 0 };
+  let index = null;
+  let size = { w: 0, h: 0 };
+  let momentum = 0;
+  let buttonPointer = '';
+  let rendering = false;
+  let renderTimer = 0;
+  const backgrounds = new Map();
   let penUntil = 0;
   let textEditor = null;
   let recorder = null;
@@ -55,7 +71,11 @@ export function openEditor(root, docId, startPage) {
   const pageLabel = el('button', { class: 'page-label', onclick: () => togglePanel('pages') });
   const options = el('div', { class: 'options' });
   const toolbar = el('div', { class: 'tools' }, TOOLS.map(([id, label]) =>
-    el('button', { 'data-tool': id, onclick: () => setTool(id) }, label)));
+    el('button', {
+      'data-tool': id,
+      onpointerdown: (e) => { buttonPointer = e.pointerType; },
+      onclick: () => setTool(id)
+    }, label)));
   const recordButton = el('button', { onclick: toggleRecording }, '녹음');
   const undoButton = el('button', { onclick: () => history(undoStack, redoStack, 'before') }, '실행취소');
   const redoButton = el('button', { onclick: () => history(redoStack, undoStack, 'after') }, '다시실행');
@@ -76,9 +96,7 @@ export function openEditor(root, docId, startPage) {
     el('div', { class: 'body' }, side, stage),
     el('footer', { class: 'bar' },
       isBoard ? null : [
-        el('button', { onclick: () => step(-1) }, '이전'),
         pageLabel,
-        el('button', { onclick: () => step(1) }, '다음'),
         el('button', { onclick: addPage }, '페이지 추가'),
         el('button', { onclick: pageMenu }, '페이지 설정')
       ],
@@ -88,63 +106,200 @@ export function openEditor(root, docId, startPage) {
       el('button', { onclick: fit }, '맞춤'))
   ));
 
-  const items = () => (page ? itemsOf(page.id) : []);
-  const selected = () => items().filter((i) => selection.has(i.id));
-  const toPage = (e) => {
-    const rect = stage.getBoundingClientRect();
-    return [(e.clientX - rect.left - view.x) / view.s, (e.clientY - rect.top - view.y) / view.s];
-  };
+  function items(pageId) {
+    if (!index) {
+      index = new Map(pagesOf(docId).map((p) => [p.id, itemsOf(p.id)]));
+    }
+    return index.get(pageId) ?? [];
+  }
+  const selected = () => items(selectionPage).filter((i) => selection.has(i.id));
   const round = (n) => Math.round(n * 100) / 100;
+  const local = (e) => {
+    const rect = stage.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top, type: e.pointerType };
+  };
+  const toWorld = (e) => {
+    const at = local(e);
+    return [(at.x - view.x) / view.s, (at.y - view.y) / view.s];
+  };
+  const toPage = (e, slot) => {
+    const [x, y] = toWorld(e);
+    return [x - slot.x, y - slot.y];
+  };
+  const slotOf = (pageId) => layout.find((slot) => slot.page.id === pageId);
+  const slotAt = ([x, y]) => (isBoard ? layout[0]
+    : layout.find((l) => x >= l.x && x <= l.x + l.page.w && y >= l.y && y <= l.y + l.page.h));
 
-  function resize() {
+  function relayout() {
+    const pages = pagesOf(docId);
+    const width = isBoard ? 0 : Math.max(0, ...pages.map((p) => p.w));
+    let y = 0;
+    layout = pages.map((p) => {
+      const slot = { page: p, x: isBoard ? 0 : (width - p.w) / 2, y: isBoard ? 0 : y };
+      y += p.h + PAGE_GAP;
+      return slot;
+    });
+    content = { w: width, h: Math.max(0, y - PAGE_GAP) };
+  }
+
+  function clamp() {
+    if (isBoard || !layout.length) return;
+    const fitAxis = (value, length, space, center) => (length <= space - MARGIN * 2
+      ? (center ? (space - length) / 2 : MARGIN)
+      : Math.min(MARGIN, Math.max(space - length - MARGIN, value)));
+    view.x = fitAxis(view.x, content.w * view.s, stage.clientWidth, true);
+    view.y = fitAxis(view.y, content.h * view.s, stage.clientHeight, layout.length === 1);
+  }
+
+  function visibleSlots(extra = 0) {
+    if (isBoard) return layout;
+    const top = -view.y / view.s;
+    const bottom = top + stage.clientHeight / view.s;
+    const shown = layout.flatMap((l, i) => (l.y + l.page.h >= top && l.y <= bottom ? [i] : []));
+    return shown.length ? layout.slice(Math.max(0, shown[0] - extra), shown.at(-1) + 1 + extra) : [];
+  }
+
+  function setCurrent(next) {
+    if (!next || next.id === page?.id) return;
+    page = next;
+    renderHeader();
+    markThumb();
+    saveLocation();
+  }
+
+  const saveLocation = debounce(() => {
+    if (!signal.aborted && page) window.history.replaceState(null, '', `#doc/${docId}/${page.id}`);
+  }, 600);
+
+  function updateCurrent() {
+    const top = -view.y / view.s;
+    const bottom = top + stage.clientHeight / view.s;
+    let best = null;
+    let most = 0;
+    for (const l of visibleSlots()) {
+      const shown = Math.min(bottom, l.y + l.page.h) - Math.max(top, l.y);
+      if (shown > most + 1) {
+        most = shown;
+        best = l.page;
+      }
+    }
+    setCurrent(best);
+  }
+
+  function moved() {
+    clamp();
+    updateCurrent();
+    draw();
+    renderBackgrounds();
+  }
+
+  function scrollBy(dx, dy) {
+    view.x += dx;
+    view.y += dy;
+    moved();
+  }
+
+  function goTo(pageId) {
+    const slot = slotOf(pageId);
+    if (!slot) return;
+    finishText();
+    if (!isBoard) {
+      view.y = MARGIN - slot.y * view.s;
+      clamp();
+    }
+    setCurrent(slot.page);
+    draw();
+    renderBackgrounds();
+  }
+
+  function onResize() {
+    if (!stage.clientWidth || !stage.clientHeight) return;
     for (const canvas of [base, live]) {
       canvas.width = stage.clientWidth * devicePixelRatio;
       canvas.height = stage.clientHeight * devicePixelRatio;
     }
+    const first = !size.w;
+    const ratio = first ? 1 : stage.clientWidth / size.w;
+    size = { w: stage.clientWidth, h: stage.clientHeight };
+    if (first) {
+      fit();
+      return;
+    }
+    if (!isBoard && ratio !== 1) {
+      const x = -view.x / view.s;
+      const y = -view.y / view.s;
+      view.s *= ratio;
+      view.x = -x * view.s;
+      view.y = -y * view.s;
+    }
+    clamp();
     draw();
+    renderBackgrounds();
   }
 
   function fit() {
     if (!page) return;
-    if (page.infinite) {
-      const list = items();
+    stopMomentum();
+    if (isBoard) {
+      const list = items(page.id);
       const b = list.length ? bounds(list) : { x: -300, y: -200, w: 600, h: 400 };
       view.s = Math.min(1.5, (stage.clientWidth - 60) / Math.max(b.w, 100), (stage.clientHeight - 60) / Math.max(b.h, 100));
       view.x = stage.clientWidth / 2 - (b.x + b.w / 2) * view.s;
       view.y = stage.clientHeight / 2 - (b.y + b.h / 2) * view.s;
-    } else {
-      view.s = Math.min((stage.clientWidth - 24) / page.w, (stage.clientHeight - 24) / page.h);
-      view.x = (stage.clientWidth - page.w * view.s) / 2;
-      view.y = (stage.clientHeight - page.h * view.s) / 2;
+      draw();
+      return;
     }
-    draw();
-    renderBackground();
+    view.s = (stage.clientWidth - MARGIN * 2) / content.w;
+    if (layout.length === 1) view.s = Math.min(view.s, (stage.clientHeight - MARGIN * 2) / content.h);
+    goTo(page.id);
   }
 
   function zoomAt(cx, cy, factor) {
-    const next = Math.max(0.1, Math.min(8, view.s * factor));
+    finishText();
+    const lowest = isBoard ? 0.1 : Math.min(0.4, (stage.clientWidth / content.w) * 0.4);
+    const next = Math.max(lowest, Math.min(8, view.s * factor));
     view.x = cx - ((cx - view.x) / view.s) * next;
     view.y = cy - ((cy - view.y) / view.s) * next;
     view.s = next;
-    draw();
-    renderBackground();
+    moved();
   }
 
-  const renderBackground = debounce(async () => {
-    if (!page?.bg || signal.aborted) return;
-    const target = page;
-    const scale = Math.min(5, Math.max(1, view.s * devicePixelRatio));
-    if (background?.page === target.id && Math.abs(background.scale - scale) < 0.2) return;
+  function renderBackgrounds() {
+    renderTimer ||= setTimeout(drainBackgrounds, 120);
+  }
+
+  async function drainBackgrounds() {
+    renderTimer = 0;
+    if (rendering || signal.aborted) return;
+    rendering = true;
     try {
-      const canvas = await pdf.renderPage(target.bg.blob, target.bg.n, scale);
-      if (page.id !== target.id) return;
-      background = { page: target.id, scale, canvas };
-      draw();
+      for (;;) {
+        const shown = visibleSlots();
+        const wanted = [...shown, ...visibleSlots(1).filter((l) => !shown.includes(l))].filter((l) => l.page.bg);
+        const target = wanted.map(({ page: p }) => {
+          const scale = Math.max(1, Math.min(view.s * devicePixelRatio, Math.sqrt(6e6 / (p.w * p.h))));
+          const have = backgrounds.get(p.id);
+          const stale = !have || have.blob !== p.bg.blob || have.n !== p.bg.n || Math.abs(have.scale - scale) > scale * 0.2;
+          return stale ? { p, scale } : null;
+        }).find(Boolean);
+        for (const [id, entry] of backgrounds) {
+          if (backgrounds.size <= 4) break;
+          if (wanted.some((l) => l.page.id === id)) continue;
+          entry.canvas.width = 0;
+          backgrounds.delete(id);
+        }
+        if (!target || signal.aborted) break;
+        const { p, scale } = target;
+        const canvas = await pdf.renderPage(p.bg.blob, p.bg.n, scale);
+        backgrounds.set(p.id, { canvas, scale, blob: p.bg.blob, n: p.bg.n });
+        draw();
+      }
     } catch (error) {
       console.warn(error);
-      setTimeout(renderBackground, 3000);
+      setTimeout(renderBackgrounds, 3000);
     }
-  }, 120);
+    rendering = false;
+  }
 
   function prepare(canvas) {
     const ctx = canvas.getContext('2d');
@@ -162,29 +317,33 @@ export function openEditor(root, docId, startPage) {
 
   function paint() {
     const ctx = prepare(base);
-    if (!page) return;
     const area = { x: -view.x / view.s, y: -view.y / view.s, w: stage.clientWidth / view.s, h: stage.clientHeight / view.s };
-    ctx.save();
-    ctx.fillStyle = page.color;
-    if (page.infinite) {
-      ctx.fillRect(area.x, area.y, area.w, area.h);
-      drawTemplate(ctx, page, area);
-    } else {
-      ctx.fillRect(0, 0, page.w, page.h);
-      ctx.beginPath();
-      ctx.rect(0, 0, page.w, page.h);
-      ctx.clip();
-      if (page.bg) {
-        if (background?.page === page.id) ctx.drawImage(background.canvas, 0, 0, page.w, page.h);
-      } else drawTemplate(ctx, page, { x: 0, y: 0, w: page.w, h: page.h });
+    for (const slot of visibleSlots()) {
+      const p = slot.page;
+      ctx.save();
+      ctx.translate(slot.x, slot.y);
+      ctx.fillStyle = p.color;
+      if (p.infinite) {
+        ctx.fillRect(area.x, area.y, area.w, area.h);
+        drawTemplate(ctx, p, area);
+      } else {
+        ctx.fillRect(0, 0, p.w, p.h);
+        ctx.beginPath();
+        ctx.rect(0, 0, p.w, p.h);
+        ctx.clip();
+        if (p.bg) {
+          const entry = backgrounds.get(p.id);
+          if (entry) ctx.drawImage(entry.canvas, 0, 0, p.w, p.h);
+        } else drawTemplate(ctx, p, { x: 0, y: 0, w: p.w, h: p.h });
+      }
+      for (const item of items(p.id)) {
+        if (textEditor?.id === item.id) continue;
+        const shown = preview?.has(item.id) ? preview.get(item.id) : [item];
+        ctx.globalAlpha = playback && item.t > playback.time && item.t <= playback.rec.start + playback.rec.dur * 1000 ? 0.18 : 1;
+        for (const part of shown) drawItem(ctx, part, draw);
+      }
+      ctx.restore();
     }
-    for (const item of items()) {
-      if (textEditor?.id === item.id) continue;
-      const shown = preview?.has(item.id) ? preview.get(item.id) : [item];
-      ctx.globalAlpha = playback && item.t > playback.time && item.t <= playback.rec.start + playback.rec.dur * 1000 ? 0.18 : 1;
-      for (const part of shown) drawItem(ctx, part, draw);
-    }
-    ctx.restore();
     paintLive();
   }
 
@@ -196,32 +355,38 @@ export function openEditor(root, docId, startPage) {
     cancelAnimationFrame(liveFrame);
     liveFrame = 0;
     const ctx = prepare(live);
-    if (gesture?.type === 'draw') drawStroke(ctx, gesture.item, true);
-    else if (gesture?.type === 'shape') drawItem(ctx, gesture.item);
     ctx.lineWidth = 1.2 / view.s;
     ctx.strokeStyle = '#2563eb';
-    if (gesture?.type === 'lasso') {
-      ctx.setLineDash([6 / view.s, 4 / view.s]);
-      ctx.beginPath();
-      gesture.points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-      ctx.stroke();
+    if (gesture?.type === 'draw' || gesture?.type === 'shape') {
+      const { slot, item } = gesture;
+      ctx.save();
+      ctx.translate(slot.x, slot.y);
+      if (!isBoard) {
+        ctx.beginPath();
+        ctx.rect(0, 0, slot.page.w, slot.page.h);
+        ctx.clip();
+      }
+      if (gesture.type === 'draw') drawStroke(ctx, item, true);
+      else drawItem(ctx, item);
+      ctx.restore();
     }
     if (gesture?.type === 'erase') {
       ctx.beginPath();
       ctx.arc(gesture.at[0], gesture.at[1], gesture.radius, 0, Math.PI * 2);
       ctx.stroke();
     }
-    if (selection.size && gesture?.type !== 'lasso') {
-      const list = selected().flatMap((i) => preview?.get(i.id) ?? [i]);
-      if (!list.length) return;
-      const b = bounds(list);
-      ctx.setLineDash([6 / view.s, 4 / view.s]);
-      ctx.strokeRect(b.x, b.y, b.w, b.h);
-      ctx.setLineDash([]);
-      ctx.fillStyle = '#2563eb';
-      const handle = 12 / view.s;
-      ctx.fillRect(b.x + b.w - handle / 2, b.y + b.h - handle / 2, handle, handle);
-    }
+    const slot = selection.size && slotOf(selectionPage);
+    if (!slot) return;
+    const list = selected().flatMap((i) => preview?.get(i.id) ?? [i]);
+    if (!list.length) return;
+    const b = bounds(list);
+    ctx.translate(slot.x, slot.y);
+    ctx.setLineDash([6 / view.s, 4 / view.s]);
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#2563eb';
+    const handle = 12 / view.s;
+    ctx.fillRect(b.x + b.w - handle / 2, b.y + b.h - handle / 2, handle, handle);
   }
 
   function commit(changes) {
@@ -240,7 +405,7 @@ export function openEditor(root, docId, startPage) {
     selection.clear();
     store.put(entry[side].map((r) => structuredClone(r)));
     const target = entry[side].find((r) => !r.del && r.page);
-    if (target && target.page !== page.id) showPage(store.get(target.page));
+    if (target && !visibleSlots().some((l) => l.page.id === target.page)) goTo(target.page);
     updateHistoryButtons();
     renderOptions();
   }
@@ -250,25 +415,35 @@ export function openEditor(root, docId, startPage) {
     redoButton.disabled = !redoStack.length;
   }
 
-  const newItem = (fields) => ({ id: uid(), kind: 'item', doc: docId, page: page.id, z: Date.now() + Math.random(), t: Date.now(), ...fields });
+  const newItem = (fields, pageId = page.id) => ({ id: uid(), kind: 'item', doc: docId, page: pageId, z: Date.now() + Math.random(), t: Date.now(), ...fields });
   const tombstone = (id) => ({ id, kind: 'item', del: true });
 
   function setTool(tool) {
     finishText();
-    prefs.tool = tool;
-    if (tool !== 'lasso') selection.clear();
+    if (prefs.tool === tool) prefs.tool = null;
+    else {
+      prefs.tool = tool;
+      prefs.finger = buttonPointer === 'touch';
+    }
+    buttonPointer = '';
+    selection.clear();
     savePrefs();
     renderOptions();
     draw();
   }
 
   function renderOptions() {
-    for (const button of toolbar.children) button.classList.toggle('on', button.dataset.tool === prefs.tool);
+    for (const button of toolbar.children) {
+      const on = button.dataset.tool === prefs.tool;
+      button.classList.toggle('on', on);
+      button.setAttribute('aria-pressed', String(on));
+    }
     const { tool } = prefs;
     const colorKey = tool === 'hl' ? 'hlColor' : 'color';
     const parts = [];
-    if (['pen', 'hl', 'shape', 'text'].includes(tool) || (tool === 'lasso' && selection.size)) {
-      const pick = (color) => {
+    const choosing = !tool && selection.size;
+    if (['pen', 'hl', 'shape', 'text'].includes(tool) || choosing) {
+      const apply = (color) => {
         prefs[colorKey] = color;
         savePrefs();
         if (selection.size) commit(selected().filter((i) => i.type !== 'image').map((i) => ({ ...i, color })));
@@ -278,16 +453,16 @@ export function openEditor(root, docId, startPage) {
         class: `swatch${prefs[colorKey] === color ? ' on' : ''}`,
         style: `background:${color}`,
         'aria-label': color,
-        onclick: () => pick(color)
+        onclick: () => apply(color)
       })));
-      parts.push(el('input', { type: 'color', value: prefs[colorKey], onchange: (e) => pick(e.target.value) }));
+      parts.push(el('input', { type: 'color', value: prefs[colorKey], onchange: (e) => apply(e.target.value) }));
     }
-    if (['pen', 'hl', 'shape', 'text'].includes(tool)) {
-      parts.push(el('label', {}, '굵기', el('input', {
-        type: 'range', min: '0.5', max: '10', step: '0.5', value: String(prefs.size),
-        oninput: (e) => { prefs.size = Number(e.target.value); savePrefs(); }
-      })));
-    }
+    const slider = (label, key, min, max, step) => el('label', {}, label, el('input', {
+      type: 'range', min: String(min), max: String(max), step: String(step), value: String(prefs[key]), 'aria-label': label,
+      oninput: (e) => { prefs[key] = Number(e.target.value); savePrefs(); }
+    }));
+    if (tool === 'hl') parts.push(slider('굵기', 'hlSize', 0.5, 10, 0.5));
+    if (tool === 'shape' || tool === 'text') parts.push(slider('굵기', 'size', 0.5, 10, 0.5));
     if (tool === 'shape') {
       parts.push(el('select', { onchange: (e) => { prefs.shape = e.target.value; savePrefs(); } },
         [['line', '직선'], ['arrow', '화살표'], ['rect', '사각형'], ['ellipse', '타원']].map(([value, label]) =>
@@ -298,38 +473,40 @@ export function openEditor(root, docId, startPage) {
         class: prefs.eraser === value ? 'on' : '',
         onclick: () => { prefs.eraser = value; savePrefs(); renderOptions(); }
       }, label)));
+      parts.push(slider('크기', 'eraserSize', 3, 50, 1));
     }
-    if (tool === 'lasso') {
-      if (selection.size) {
-        parts.push(
-          el('button', { onclick: copySelection }, '복사'),
-          el('button', { onclick: duplicateSelection }, '복제'),
-          el('button', { onclick: deleteSelection }, '삭제'));
-      }
-      if (clipboard.length) parts.push(el('button', { onclick: paste }, '붙여넣기'));
+    if (choosing) {
+      parts.push(
+        el('button', { onclick: copySelection }, '복사'),
+        el('button', { onclick: duplicateSelection }, '복제'),
+        el('button', { onclick: deleteSelection }, '삭제'));
     }
-    parts.push(el('label', {}, el('input', {
-      type: 'checkbox', checked: prefs.finger,
-      onchange: (e) => { prefs.finger = e.target.checked; savePrefs(); }
-    }), '손가락 필기'));
+    if (!tool && clipboard.length) parts.push(el('button', { onclick: paste }, '붙여넣기'));
     options.replaceChildren(...parts.flat());
   }
 
-  function place(list, offset) {
-    const copies = list.map((i) => ({ ...transform(i, (x) => x + offset, (y) => y + offset, 1), ...pick(newItem({})) }));
-    commit(copies);
-    selection = new Set(copies.map((c) => c.id));
-    prefs.tool = 'lasso';
+  function select(list, pageId) {
+    prefs.tool = null;
+    savePrefs();
+    selectionPage = pageId;
+    selection = new Set(list.map((i) => i.id));
     renderOptions();
+    draw();
   }
-  const pick = ({ id, doc, page: p, z, t }) => ({ id, doc, page: p, z, t });
+
+  function place(list, offset, pageId) {
+    const copies = list.map((i) => ({ ...transform(i, (x) => x + offset, (y) => y + offset, 1), ...identity(newItem({}, pageId)) }));
+    commit(copies);
+    select(copies, pageId);
+  }
+  const identity = ({ id, doc, page: p, z, t }) => ({ id, doc, page: p, z, t });
   function copySelection() {
     clipboard = structuredClone(selected());
     toast('복사했습니다');
     renderOptions();
   }
-  const paste = () => clipboard.length && place(clipboard, 24);
-  const duplicateSelection = () => selection.size && place(selected(), 18);
+  const paste = () => clipboard.length && place(clipboard, 24, page.id);
+  const duplicateSelection = () => selection.size && place(selected(), 18, selectionPage);
   function deleteSelection() {
     if (!selection.size) return;
     commit([...selection].map(tombstone));
@@ -337,17 +514,38 @@ export function openEditor(root, docId, startPage) {
     renderOptions();
   }
 
+  function tapSelect(point) {
+    const slot = slotAt(point);
+    selection.clear();
+    if (slot) {
+      const x = point[0] - slot.x;
+      const y = point[1] - slot.y;
+      const list = [...items(slot.page.id)].reverse();
+      const hit = list.find((i) => i.type !== 'image' && hits(i, x, y, 9 / view.s))
+        ?? list.find((i) => i.type === 'image' && hits(i, x, y, 0));
+      if (hit) {
+        const group = hit.type === 'image' ? [hit] : cluster(list.filter((i) => i.type !== 'image'), hit, GROUP_GAP);
+        selectionPage = slot.page.id;
+        selection = new Set(group.map((i) => i.id));
+      }
+    }
+    renderOptions();
+    draw();
+  }
+
   function startErase(point, e) {
-    gesture = { type: 'erase', id: e.pointerId, at: point, radius: 10 / view.s };
+    gesture = { type: 'erase', id: e.pointerId, at: point, radius: prefs.eraserSize / view.s };
     preview = new Map();
     erase(point);
   }
 
   function erase(point) {
-    const [x, y] = point;
     const { radius } = gesture;
     gesture.at = point;
-    for (const item of items()) {
+    const slot = slotAt(point);
+    const x = slot ? point[0] - slot.x : 0;
+    const y = slot ? point[1] - slot.y : 0;
+    for (const item of slot ? items(slot.page.id) : []) {
       const parts = preview.get(item.id) ?? [item];
       let changed = false;
       const next = parts.flatMap((part) => {
@@ -377,19 +575,16 @@ export function openEditor(root, docId, startPage) {
     if (changes.length) commit(changes);
   }
 
-  function startSelection(point, e) {
-    const [x, y] = point;
-    if (selection.size && selected().length) {
-      const b = bounds(selected());
-      const mode = dist(x, y, b.x + b.w, b.y + b.h) < 18 / view.s ? 'scale'
-        : x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h ? 'move' : null;
-      if (mode) {
-        gesture = { type: mode, id: e.pointerId, from: point, box: b, items: selected() };
-        return;
-      }
-    }
-    selection.clear();
-    gesture = { type: 'lasso', id: e.pointerId, points: [point] };
+  function grabSelection(e) {
+    const slot = selection.size && slotOf(selectionPage);
+    if (!slot || !selected().length) return false;
+    const [x, y] = toPage(e, slot);
+    const b = bounds(selected());
+    const type = dist(x, y, b.x + b.w, b.y + b.h) < 18 / view.s ? 'scale'
+      : x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h ? 'move' : null;
+    if (!type) return false;
+    gesture = { type, id: e.pointerId, slot, from: [x, y], box: b, items: selected() };
+    return true;
   }
 
   function moveSelection(point) {
@@ -407,33 +602,18 @@ export function openEditor(root, docId, startPage) {
     draw();
   }
 
-  function finishLasso() {
-    const { points } = gesture;
-    const [x, y] = points[0];
-    const small = points.every((p) => dist(p[0], p[1], x, y) < 6 / view.s);
-    if (small) {
-      const hit = items().reverse().find((i) => hits(i, x, y, 6 / view.s));
-      if (hit) selection = new Set([hit.id]);
-    } else {
-      selection = new Set(items().filter((i) => {
-        const probe = outline(i);
-        return probe.filter((p) => inPolygon(p, points)).length > probe.length / 2;
-      }).map((i) => i.id));
-    }
-  }
-
-  function startText(point) {
+  function startText(slot, point) {
     const [x, y] = point;
-    const existing = items().reverse().find((i) => i.type === 'text' && hits(i, x, y, 4));
+    const existing = [...items(slot.page.id)].reverse().find((i) => i.type === 'text' && hits(i, x, y, 4));
     const item = existing ?? newItem({
-      type: 'text', x: round(x), y: round(y), w: page.infinite ? 260 : Math.max(80, Math.min(260, page.w - x - 8)),
+      type: 'text', x: round(x), y: round(y), w: isBoard ? 260 : Math.max(80, Math.min(260, slot.page.w - x - 8)),
       h: 0, text: '', color: prefs.color, size: 10 + prefs.size * 3
-    });
+    }, slot.page.id);
     const area = el('textarea', { class: 'text-input' });
     area.value = item.text;
     Object.assign(area.style, {
-      left: `${view.x + item.x * view.s}px`,
-      top: `${view.y + item.y * view.s}px`,
+      left: `${view.x + (slot.x + item.x) * view.s}px`,
+      top: `${view.y + (slot.y + item.y) * view.s}px`,
       width: `${item.w * view.s}px`,
       height: `${Math.max(item.h, item.size * 3) * view.s}px`,
       font: `${item.size * view.s}px/1.35 ${FONT}`,
@@ -458,24 +638,27 @@ export function openEditor(root, docId, startPage) {
     draw();
   }
 
-  function startTool(e) {
-    const point = toPage(e);
-    const eraserButton = (e.buttons & 32) !== 0 || e.button === 5;
-    const tool = eraserButton ? 'eraser' : prefs.tool;
-    if (tool === 'eraser') startErase(point, e);
-    else if (tool === 'lasso') startSelection(point, e);
-    else if (tool === 'text') gesture = { type: 'tap', id: e.pointerId, point };
+  function startTool(e, tool) {
+    const point = toWorld(e);
+    if (tool === 'eraser') {
+      startErase(point, e);
+      return true;
+    }
+    const slot = slotAt(point);
+    if (!slot) return false;
+    const [x, y] = [point[0] - slot.x, point[1] - slot.y].map(round);
+    if (tool === 'text') gesture = { type: 'tap', id: e.pointerId, slot, point: [x, y] };
     else if (tool === 'shape') {
-      const [x, y] = point.map(round);
-      gesture = { type: 'shape', id: e.pointerId, item: newItem({ type: 'shape', shape: prefs.shape, color: prefs.color, size: prefs.size, x1: x, y1: y, x2: x, y2: y }) };
+      gesture = { type: 'shape', id: e.pointerId, slot, item: newItem({ type: 'shape', shape: prefs.shape, color: prefs.color, size: prefs.size, x1: x, y1: y, x2: x, y2: y }, slot.page.id) };
     } else {
       const hl = tool === 'hl';
       gesture = {
-        type: 'draw', id: e.pointerId, log: [raw('down', e)], seen: [e.timeStamp, e.clientX, e.clientY],
-        item: newItem({ type: 'stroke', tool: hl ? 'hl' : 'pen', color: hl ? prefs.hlColor : prefs.color, size: hl ? prefs.size * 6 : prefs.size, pts: [sample(e)] })
+        type: 'draw', id: e.pointerId, slot, log: [raw('down', e)], seen: [e.timeStamp, e.clientX, e.clientY],
+        item: newItem({ type: 'stroke', tool: hl ? 'hl' : 'pen', color: hl ? prefs.hlColor : prefs.color, size: hl ? prefs.hlSize * 6 : PEN_SIZE, pts: [sample(e, slot)] }, slot.page.id)
       };
     }
     draw();
+    return true;
   }
 
   const raw = (kind, e) => [kind, Math.round(e.timeStamp * 10) / 10, round(e.clientX), round(e.clientY), round(e.pressure)];
@@ -487,8 +670,8 @@ export function openEditor(root, docId, startPage) {
     if (trace.length > 40) trace.shift();
   }
 
-  function sample(e) {
-    const [x, y] = toPage(e);
+  function sample(e, slot) {
+    const [x, y] = toPage(e, slot);
     return [round(x), round(y), e.pointerType === 'pen' ? round(e.pressure) : 0.5];
   }
 
@@ -512,10 +695,34 @@ export function openEditor(root, docId, startPage) {
     const [a, b] = touchList();
     return { cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, d: dist(a.x, a.y, b.x, b.y) || 1 };
   };
-  const local = (e) => {
-    const rect = stage.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top, type: e.pointerType };
-  };
+
+  function stopMomentum() {
+    const running = momentum !== 0;
+    cancelAnimationFrame(momentum);
+    momentum = 0;
+    return running;
+  }
+
+  function fling(vx, vy) {
+    let before = performance.now();
+    const tick = () => {
+      const now = performance.now();
+      const dt = Math.max(1, Math.min(40, now - before));
+      before = now;
+      const x = view.x;
+      const y = view.y;
+      scrollBy(vx * dt, vy * dt);
+      vx *= 0.995 ** dt;
+      vy *= 0.995 ** dt;
+      momentum = Math.hypot(vx, vy) > 0.03 && (view.x !== x || view.y !== y) ? requestAnimationFrame(tick) : 0;
+    };
+    momentum = requestAnimationFrame(tick);
+  }
+
+  function startPan(e, tappable) {
+    const at = local(e);
+    gesture = { type: 'pan', id: e.pointerId, x: at.x, y: at.y, from: at, time: e.timeStamp, tappable, moved: false, trail: [[e.timeStamp, at.x, at.y]] };
+  }
 
   function cancelGesture() {
     keepTrace('dropped');
@@ -531,11 +738,12 @@ export function openEditor(root, docId, startPage) {
   live.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     sync.hold();
-    if (!page) return;
+    if (!layout.length) return;
     if (textEditor) { finishText(); return; }
+    const wasFlinging = stopMomentum();
     const touch = e.pointerType === 'touch';
     if (e.pointerType === 'pen') {
-      if (gesture && pointers.get(gesture.id)?.type === 'touch') cancelGesture();
+      if (gesture && (gesture.type === 'pinch' || pointers.get(gesture.id)?.type === 'touch')) cancelGesture();
       penUntil = Infinity;
     }
     if (touch && Date.now() < penUntil) return;
@@ -547,9 +755,16 @@ export function openEditor(root, docId, startPage) {
       return;
     }
     if (gesture) return;
-    if (e.button === 1 || spaceDown || prefs.tool === 'hand' || (touch && !prefs.finger)) {
-      gesture = { type: 'pan', id: e.pointerId, ...local(e), from: local(e) };
-    } else if (e.button === 0 || e.button === 5 || e.pointerType === 'pen') startTool(e);
+    if (e.button === 1 || spaceDown) {
+      startPan(e, false);
+      return;
+    }
+    if (e.button !== 0 && e.button !== 5 && e.pointerType !== 'pen') return;
+    const eraserButton = (e.buttons & 32) !== 0 || e.button === 5;
+    const tool = eraserButton ? 'eraser' : prefs.tool;
+    if (tool) {
+      if ((touch && !prefs.finger) || !startTool(e, tool)) startPan(e, false);
+    } else if (!grabSelection(e)) startPan(e, !wasFlinging);
   }, { signal });
 
   live.addEventListener('pointermove', (e) => {
@@ -567,26 +782,26 @@ export function openEditor(root, docId, startPage) {
       return;
     }
     if (e.pointerId !== gesture.id) return;
-    const point = toPage(e);
     if (gesture.type === 'pan') {
       const at = local(e);
-      view.x += at.x - gesture.x;
-      view.y += at.y - gesture.y;
+      const dx = at.x - gesture.x;
+      const dy = at.y - gesture.y;
       Object.assign(gesture, { x: at.x, y: at.y });
-      draw();
+      gesture.moved ||= dist(at.x, at.y, gesture.from.x, gesture.from.y) > 8;
+      gesture.trail.push([e.timeStamp, at.x, at.y]);
+      if (gesture.trail.length > 8) gesture.trail.shift();
+      if (gesture.moved || !gesture.tappable) scrollBy(dx, dy);
     } else if (gesture.type === 'draw') {
       const coalesced = e.getCoalescedEvents?.() ?? [];
       gesture.log.push(raw('move', e), ...coalesced.map((c) => raw('part', c)));
-      for (const each of coalesced.length ? coalesced : [e]) if (isNew(each)) addPoint(sample(each));
+      for (const each of coalesced.length ? coalesced : [e]) if (isNew(each)) addPoint(sample(each, gesture.slot));
       drawLive();
     } else if (gesture.type === 'shape') {
-      Object.assign(gesture.item, { x2: round(point[0]), y2: round(point[1]) });
+      const [x, y] = toPage(e, gesture.slot);
+      Object.assign(gesture.item, { x2: round(x), y2: round(y) });
       paintLive();
-    } else if (gesture.type === 'erase') erase(point);
-    else if (gesture.type === 'lasso') {
-      gesture.points.push(point);
-      paintLive();
-    } else if (gesture.type === 'move' || gesture.type === 'scale') moveSelection(point);
+    } else if (gesture.type === 'erase') erase(toWorld(e));
+    else if (gesture.type === 'move' || gesture.type === 'scale') moveSelection(toPage(e, gesture.slot));
   }, { signal });
 
   function release(e, cancelled) {
@@ -600,51 +815,46 @@ export function openEditor(root, docId, startPage) {
     if (e.pointerId !== gesture.id) return;
     if (cancelled) { cancelGesture(); return; }
     if (gesture.type === 'draw') {
-      const [x, y] = toPage(e);
+      const [x, y] = toPage(e, gesture.slot);
       const end = gesture.item.pts.at(-1);
       if (dist(end[0], end[1], x, y) > 0) gesture.item.pts.push([round(x), round(y), end[2]]);
       gesture.log.push(raw('up', e));
       keepTrace('up');
       commit([gesture.item]);
-    }
-    else if (gesture.type === 'shape') {
+    } else if (gesture.type === 'shape') {
       const { x1, y1, x2, y2 } = gesture.item;
       if (dist(x1, y1, x2, y2) > 3) commit([gesture.item]);
     } else if (gesture.type === 'erase') finishErase();
-    else if (gesture.type === 'lasso') finishLasso();
     else if (gesture.type === 'move' || gesture.type === 'scale') {
       if (preview) {
         const changes = [...preview.values()].flat().filter((i) => store.get(i.id));
         preview = null;
         commit(changes);
       }
-    } else if (gesture.type === 'tap') startText(gesture.point);
-    else if (gesture.type === 'pan' && e.pointerType === 'touch' && !page.infinite) {
-      const dx = e.clientX - stage.getBoundingClientRect().left - gesture.from.x;
-      if (Math.abs(dx) > 90 && page.w * view.s <= stage.clientWidth) {
-        gesture = null;
-        step(dx < 0 ? 1 : -1);
-        return;
+    } else if (gesture.type === 'tap') startText(gesture.slot, gesture.point);
+    else if (gesture.type === 'pan') {
+      const { tappable, moved: dragged, time, trail } = gesture;
+      if (tappable && !dragged && e.timeStamp - time < 450) tapSelect(toWorld(e));
+      else if (dragged && e.pointerType === 'touch') {
+        const end = trail.at(-1);
+        const start = trail.find((p) => end[0] - p[0] < 100 && p !== end) ?? trail.at(-2);
+        const dt = start ? end[0] - start[0] : 0;
+        if (dt > 0 && e.timeStamp - end[0] < 90) fling((end[1] - start[1]) / dt, (end[2] - start[2]) / dt);
       }
     }
-    const wasSelecting = prefs.tool === 'lasso';
     gesture = null;
-    renderBackground();
     draw();
-    if (wasSelecting) renderOptions();
   }
   live.addEventListener('pointerup', (e) => release(e, false), { signal });
   live.addEventListener('pointercancel', (e) => release(e, true), { signal });
 
   stage.addEventListener('wheel', (e) => {
     e.preventDefault();
+    stopMomentum();
+    finishText();
     const at = local(e);
     if (e.ctrlKey || e.metaKey) zoomAt(at.x, at.y, Math.exp(-e.deltaY * 0.005));
-    else {
-      view.x -= e.deltaX;
-      view.y -= e.deltaY;
-      draw();
-    }
+    else scrollBy(-e.deltaX, -e.deltaY);
   }, { passive: false, signal });
 
   addEventListener('keydown', (e) => {
@@ -658,6 +868,8 @@ export function openEditor(root, docId, startPage) {
     } else if (mod && key === 'y') redoButton.click();
     else if (mod && key === 'c' && selection.size) copySelection();
     else if (key === 'delete' || key === 'backspace') deleteSelection();
+    else if (e.key === 'ArrowDown') scrollBy(0, -80);
+    else if (e.key === 'ArrowUp') scrollBy(0, 80);
     else if (e.key === 'ArrowRight' || e.key === 'PageDown') step(1);
     else if (e.key === 'ArrowLeft' || e.key === 'PageUp') step(-1);
   }, { signal });
@@ -687,19 +899,22 @@ export function openEditor(root, docId, startPage) {
 
   async function insertImages(files) {
     const added = [];
+    const target = page;
+    const slot = slotOf(target.id);
     for (const file of files) {
       try {
         const { blob, w, h } = await shrink(file);
-        const maxW = page.infinite ? 360 : page.w * 0.6;
-        const maxH = page.infinite ? 360 : page.h * 0.6;
+        const maxW = isBoard ? 360 : target.w * 0.6;
+        const maxH = isBoard ? 360 : target.h * 0.6;
         const k = Math.min(1, maxW / w, maxH / h);
-        const cx = page.infinite ? (stage.clientWidth / 2 - view.x) / view.s : page.w / 2;
-        const cy = page.infinite ? (stage.clientHeight / 2 - view.y) / view.s : page.h / 2;
+        const middle = (stage.clientHeight / 2 - view.y) / view.s - slot.y;
+        const cx = isBoard ? (stage.clientWidth / 2 - view.x) / view.s : target.w / 2;
+        const cy = isBoard ? middle : Math.max((h * k) / 2, Math.min(target.h - (h * k) / 2, middle));
         const shift = added.length * 18;
         added.push(newItem({
           type: 'image', blob: await store.addBlob(blob),
           x: round(cx - (w * k) / 2 + shift), y: round(cy - (h * k) / 2 + shift), w: round(w * k), h: round(h * k)
-        }));
+        }, target.id));
       } catch (error) {
         console.warn(error);
         toast('이 이미지는 불러올 수 없습니다');
@@ -707,31 +922,17 @@ export function openEditor(root, docId, startPage) {
     }
     if (!added.length) return;
     commit(added);
-    prefs.tool = 'lasso';
-    selection = new Set(added.map((i) => i.id));
-    renderOptions();
+    select(added, target.id);
   }
 
   async function addImage() {
     insertImages(await pickFile('image/*', true));
   }
 
-  function showPage(next) {
-    if (!next) return;
-    finishText();
-    page = next;
-    selection.clear();
-    cancelGesture();
-    window.history.replaceState(null, '', `#doc/${docId}/${page.id}`);
-    renderHeader();
-    renderOptions();
-    fit();
-    if (panel === 'pages') renderPanel();
-  }
-
   function step(delta) {
     const pages = pagesOf(docId);
-    showPage(pages[pages.findIndex((p) => p.id === page.id) + delta]);
+    const next = pages[pages.findIndex((p) => p.id === page.id) + delta];
+    if (next) goTo(next.id);
   }
 
   function orderAfter(target) {
@@ -745,7 +946,7 @@ export function openEditor(root, docId, startPage) {
       template: page.bg ? 'lined' : page.template, color: page.color
     });
     await store.put([created]);
-    showPage(created);
+    goTo(created.id);
   }
 
   async function pageMenu() {
@@ -764,26 +965,30 @@ export function openEditor(root, docId, startPage) {
       { label: '페이지 삭제', value: 'delete' }
     ]);
     const pages = pagesOf(docId);
-    const index = pages.findIndex((p) => p.id === page.id);
+    const at = pages.findIndex((p) => p.id === page.id);
     if (['lined', 'grid', 'dots', 'cornell', 'blank'].includes(action)) await store.patch(page.id, { template: action });
     else if (action === 'color') await store.patch(page.id, { color: page.color === '#ffffff' ? '#fdf6e3' : page.color === '#fdf6e3' ? '#1f2328' : '#ffffff' });
     else if (action === 'bookmark') await store.patch(page.id, { bookmark: !page.bookmark });
     else if (action === 'copy') {
       const copy = { ...page, id: uid(), order: orderAfter(page) };
-      await store.put([copy, ...items().map((i) => ({ ...i, id: uid(), page: copy.id }))]);
-      showPage(copy);
+      await store.put([copy, ...itemsOf(page.id).map((i) => ({ ...i, id: uid(), page: copy.id }))]);
+      goTo(copy.id);
     } else if (action === 'up' || action === 'down') {
-      const other = pages[index + (action === 'up' ? -1 : 1)];
-      if (other) await store.put([{ ...page, order: other.order }, { ...other, order: page.order }]);
+      const other = pages[at + (action === 'up' ? -1 : 1)];
+      if (other) {
+        const id = page.id;
+        await store.put([{ ...page, order: other.order }, { ...other, order: page.order }]);
+        goTo(id);
+      }
     } else if (action === 'pdf') {
       const [file] = await pickFile('application/pdf');
       if (!file) return;
       try {
-        const next = pages[index + 1];
+        const next = pages[at + 1];
         const gap = next ? next.order - page.order : 1000;
         const added = await pdfPages(file, docId, page.order + gap / 10000, gap / 10000);
         await store.put(added);
-        showPage(added[0]);
+        goTo(added[0].id);
       } catch (error) {
         console.warn(error);
         toast('PDF를 열 수 없습니다');
@@ -791,9 +996,9 @@ export function openEditor(root, docId, startPage) {
     } else if (action === 'delete') {
       if (pages.length === 1) toast('마지막 페이지는 삭제할 수 없습니다');
       else if (await confirmDialog('이 페이지를 삭제할까요?')) {
-        const doomed = page;
-        await store.remove([doomed.id, ...items().map((i) => i.id)]);
-        showPage(pages[index + 1] ?? pages[index - 1]);
+        const next = pages[at + 1] ?? pages[at - 1];
+        await store.remove([page.id, ...itemsOf(page.id).map((i) => i.id)]);
+        goTo(next.id);
       }
     }
   }
@@ -868,7 +1073,6 @@ export function openEditor(root, docId, startPage) {
     panel = panel === name ? null : name;
     side.hidden = !panel;
     renderPanel();
-    requestAnimationFrame(() => { resize(); fit(); });
   }
 
   const thumbs = new Map();
@@ -896,7 +1100,7 @@ export function openEditor(root, docId, startPage) {
       return;
     }
     side.replaceChildren(el('h3', {}, '페이지'), ...pagesOf(docId).map((p, i) => {
-      const holder = el('button', { class: `thumb${p.id === page.id ? ' on' : ''}`, onclick: () => showPage(p) },
+      const holder = el('button', { class: `thumb${p.id === page.id ? ' on' : ''}`, 'data-page': p.id, onclick: () => goTo(p.id) },
         el('span', {}, `${i + 1}${p.bookmark ? ' 책갈피' : ''}`));
       const key = `${p.id}:${p.u}:${itemsOf(p.id).reduce((m, it) => Math.max(m, it.u), 0)}:${itemsOf(p.id).length}`;
       const cached = thumbs.get(key);
@@ -911,6 +1115,9 @@ export function openEditor(root, docId, startPage) {
       return holder;
     }));
   }
+  function markThumb() {
+    for (const node of side.querySelectorAll('.thumb')) node.classList.toggle('on', node.dataset.page === page.id);
+  }
   const refreshPanel = debounce(() => { if (!signal.aborted) renderPanel(); }, 500);
 
   function renderHeader() {
@@ -921,29 +1128,38 @@ export function openEditor(root, docId, startPage) {
   }
 
   const unsubscribe = store.onChange((changed) => {
+    index = null;
     if (!store.get(docId) || store.get(docId).trashed) { location.hash = ''; return; }
-    const current = store.get(page?.id);
-    if (!current) {
-      showPage(pagesOf(docId)[0]);
-      return;
+    const before = slotOf(page?.id);
+    relayout();
+    if (!layout.length) return;
+    const first = !page;
+    const current = slotOf(page?.id);
+    if (current) {
+      page = current.page;
+      if (before && !isBoard) view.y -= (current.y - before.y) * view.s;
+    } else page = pagesOf(docId)[0];
+    if (gesture?.slot) {
+      const moved = slotOf(gesture.slot.page.id);
+      if (moved) gesture.slot = moved;
+      else cancelGesture();
     }
-    const backgroundChanged = current.bg?.blob !== page.bg?.blob;
-    page = current;
-    if (backgroundChanged) renderBackground();
     for (const id of selection) if (!store.get(id)) selection.delete(id);
     renderHeader();
+    if (first) fit();
+    else clamp();
     draw();
+    renderBackgrounds();
     if (changed.some((r) => r.doc === docId || r.del)) refreshPanel();
   });
 
-  const observer = new ResizeObserver(() => { resize(); });
+  const observer = new ResizeObserver(onResize);
+  relayout();
   observer.observe(stage);
   updateHistoryButtons();
   renderOptions();
-  if (page) {
-    renderHeader();
-    requestAnimationFrame(() => { resize(); fit(); });
-  } else toast('페이지를 동기화하는 중입니다');
+  if (page) renderHeader();
+  else toast('페이지를 동기화하는 중입니다');
 
   return () => {
     finishText();
@@ -951,6 +1167,9 @@ export function openEditor(root, docId, startPage) {
     unsubscribe();
     observer.disconnect();
     clearInterval(ticker);
+    clearTimeout(renderTimer);
+    stopMomentum();
+    for (const entry of backgrounds.values()) entry.canvas.width = 0;
     player.stop();
     recorder?.stop();
     recorder = null;

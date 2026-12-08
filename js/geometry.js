@@ -87,3 +87,45 @@ export function transform(item, fx, fy, scale) {
   if (out.type === 'stroke' || out.type === 'shape') out.size *= scale;
   return out;
 }
+
+function samples(item, step) {
+  if (item.type === 'text') {
+    const out = [];
+    for (let x = item.x; x <= item.x + item.w; x += step) {
+      for (let y = item.y; y <= item.y + item.h; y += step) out.push([x, y]);
+    }
+    return out;
+  }
+  return densify(outline(item).map(([x, y]) => [x, y, 0]), step);
+}
+
+export function cluster(items, seed, gap) {
+  const half = (i) => (i.type === 'text' ? 0 : i.size / 2);
+  const points = new Map(items.map((i) => [i, samples(i, gap / 2)]));
+  const cell = gap * 2;
+  const grid = new Map();
+  for (const [item, list] of points) {
+    for (const [x, y] of list) {
+      const key = `${Math.floor(x / cell)},${Math.floor(y / cell)}`;
+      if (!grid.has(key)) grid.set(key, []);
+      grid.get(key).push([x, y, item]);
+    }
+  }
+  const widest = Math.max(0, ...items.map(half));
+  const found = new Set([seed]);
+  for (const item of found) {
+    const span = Math.ceil((gap + half(item) + widest) / cell);
+    for (const [x, y] of points.get(item)) {
+      const cx = Math.floor(x / cell);
+      const cy = Math.floor(y / cell);
+      for (let i = cx - span; i <= cx + span; i++) {
+        for (let j = cy - span; j <= cy + span; j++) {
+          for (const [px, py, other] of grid.get(`${i},${j}`) ?? []) {
+            if (!found.has(other) && dist(x, y, px, py) <= gap + half(item) + half(other)) found.add(other);
+          }
+        }
+      }
+    }
+  }
+  return [...found];
+}
