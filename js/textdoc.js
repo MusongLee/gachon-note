@@ -1,6 +1,6 @@
 import * as store from './store.js';
 import { exportDoc } from './export.js';
-import { el, debounce, toast, download } from './util.js';
+import { el, debounce, toast, download, icon } from './util.js';
 import { syncBadge } from './status.js';
 
 export function openTextDoc(root, docId) {
@@ -21,7 +21,7 @@ export function openTextDoc(root, docId) {
 
   root.replaceChildren(el('div', { class: 'editor' },
     el('header', { class: 'bar' },
-      el('button', { onclick: () => { location.hash = ''; } }, '보관함'),
+      el('button', { class: 'iconic', 'aria-label': '보관함', title: '보관함', onclick: () => { location.hash = ''; } }, icon('back')),
       title,
       syncBadge(abort.signal),
       el('span', { class: 'spacer' }),

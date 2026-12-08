@@ -169,7 +169,6 @@ export function drawStroke(ctx, item, changing = false) {
     }
   } else {
     ctx.globalAlpha *= item.alpha ?? 0.35;
-    if (item.alpha) ctx.globalCompositeOperation = item.dark ? 'screen' : 'multiply';
     ctx.lineWidth = size;
     ctx.beginPath();
     if (pts.length === 1) {

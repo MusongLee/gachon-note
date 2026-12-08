@@ -16,7 +16,8 @@ header.bar { padding-top: calc(7px + env(safe-area-inset-top)); }
 footer.bar { border-top: 1px solid #e5e7eb; border-bottom: 0; }
 .editor { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
 .editor textarea { -webkit-user-select: text; user-select: text; }
-.brand { font-size: 17px; margin-right: 8px; white-space: nowrap; }
+.brand { height: 28px; margin-right: 8px; flex-shrink: 0; }
+.login-logo { width: min(260px, 70vw); }
 input[type="search"] { padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 8px; min-width: 150px; width: 280px; }
 .sync { font-size: 12px; }
 .sync[data-status="expired"], .sync[data-status="error"] { border-color: #dc2626; color: #dc2626; }
@@ -39,8 +40,18 @@ input[type="search"] { padding: 6px 10px; border: 1px solid #d1d5db; border-radi
 .doc-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; flex-shrink: 0; }
 .icon { width: 26px; height: 26px; pointer-events: none; -webkit-user-select: none; user-select: none; }
 button .icon { display: block; }
-.library .bar.sub button, .library .side button { display: flex; align-items: center; gap: 6px; }
-.library .icon { width: 20px; height: 20px; }
+.library .bar.sub button, .library .side button, button.labelled { display: flex; align-items: center; gap: 6px; }
+.library .icon, button.labelled .icon { width: 22px; height: 22px; }
+.library .side button { text-align: left; }
+.library .side button span { overflow: hidden; text-overflow: ellipsis; }
+.side-head { display: flex; align-items: center; justify-content: space-between; padding-left: 4px; font-weight: 600; }
+.library .side .chevron { border: 0; background: none; padding: 5px; flex-shrink: 0; }
+.library .chevron .icon { width: 18px; height: 18px; }
+.folder, .folder-docs { display: flex; flex-direction: column; gap: 4px; }
+.folder-row { display: flex; align-items: center; gap: 2px; }
+.folder-row button:first-child { flex: 1; min-width: 0; }
+.library .side .folder-docs button { padding-left: 30px; border: 0; background: none; font-size: 13px; overflow: hidden; text-overflow: ellipsis; display: block; }
+.library h2 .sort { font-size: 12px; font-weight: 400; }
 .iconic { padding: 5px 9px; flex-shrink: 0; }
 .tool-bar .tools { margin: 0 auto; }
 .tools, .options { display: flex; gap: 5px; align-items: center; }

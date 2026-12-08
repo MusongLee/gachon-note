@@ -4,8 +4,14 @@ import { exportDoc, pageCanvas } from './export.js';
 import { el, ask, confirmDialog, choose, pickFile, toast, debounce, uid, icon } from './util.js';
 import { syncBadge } from './status.js';
 
-const TYPES = { notebook: '노트북', whiteboard: '화이트보드', text: '텍스트 문서' };
+const TYPES = { notebook: 'PDF', whiteboard: '화이트보드', text: '텍스트 문서' };
+const SORTS = { created: '만든 날짜순', name: '이름순', opened: '최근에 연 순' };
+const TITLES = { all: '전체 문서', recent: '최근 항목', fav: '즐겨찾기', trash: '휴지통' };
 const state = { section: 'all', folder: null, query: '' };
+const expanded = new Set();
+
+const openedTimes = () => JSON.parse(localStorage.getItem('gn.opened') || '{}');
+export const markOpened = (id) => localStorage.setItem('gn.opened', JSON.stringify({ ...openedTimes(), [id]: Date.now() }));
 
 export function openLibrary(root, user, onSignOut) {
   const abort = new AbortController();
@@ -71,6 +77,13 @@ export function openLibrary(root, user, onSignOut) {
     else if (action === 'trash') await store.patch(doc.id, { trashed: Date.now() });
   }
 
+  async function sortMenu() {
+    const sort = await choose('정렬', Object.entries(SORTS).map(([value, label]) => ({ value, label })));
+    if (!sort) return;
+    localStorage.setItem('gn.sort', sort);
+    render();
+  }
+
   async function folderMenu() {
     const folder = store.get(state.folder);
     const action = await choose(folder.name, [{ label: '이름 변경', value: 'rename' }, { label: '폴더 삭제', value: 'delete' }]);
@@ -114,32 +127,62 @@ export function openLibrary(root, user, onSignOut) {
 
   function render() {
     const folders = store.all('folder').sort((a, b) => a.name.localeCompare(b.name, 'ko'));
-    const link = (label, section, folder = null) => el('button', {
+    const link = (name, label, section, folder = null) => el('button', {
       class: state.section === section && state.folder === folder ? 'on' : '',
       onclick: () => { Object.assign(state, { section, folder }); render(); }
-    }, label);
+    }, icon(name), el('span', {}, label));
+    const folderRow = (f) => {
+      const inside = store.all('doc', (d) => d.folder === f.id && !d.trashed).sort((a, b) => a.title.localeCompare(b.title, 'ko'));
+      const shown = inside.length > 0 && expanded.has(f.id);
+      const label = shown ? '접기' : '펼치기';
+      return el('div', { class: 'folder' },
+        el('div', { class: 'folder-row' },
+          link(inside.length ? 'folder-docs' : 'folder', f.name, 'folder', f.id),
+          inside.length ? el('button', {
+            class: 'chevron', 'aria-label': label, title: label, 'aria-expanded': String(shown),
+            onclick: () => {
+              if (!expanded.delete(f.id)) expanded.add(f.id);
+              render();
+            }
+          }, icon(shown ? 'collapse' : 'expand')) : null),
+        shown ? el('div', { class: 'folder-docs' }, inside.map((d) => el('button', { onclick: () => open(d.id) }, d.title))) : null);
+    };
     nav.replaceChildren(
-      link('전체 문서', 'all'),
-      link([icon('favorite'), '즐겨찾기'], 'fav'),
-      link('휴지통', 'trash'),
+      link('archive', TITLES.all, 'all'),
+      link('recent', TITLES.recent, 'recent'),
+      link('favorite', TITLES.fav, 'fav'),
+      link('trash', TITLES.trash, 'trash'),
       el('hr'),
-      ...folders.map((f) => link(f.name, 'folder', f.id)),
-      el('button', { class: 'ghost', onclick: newFolder }, '새 폴더'));
+      el('div', { class: 'side-head' },
+        el('span', {}, '폴더'),
+        el('button', { class: 'chevron', 'aria-label': '새 폴더', title: '새 폴더', onclick: newFolder }, icon('add'))),
+      ...folders.map(folderRow));
 
     const query = state.query.trim().toLowerCase();
+    const opened = openedTimes();
+    const recent = !query && state.section === 'recent';
+    const sort = recent ? 'opened' : localStorage.getItem('gn.sort') || 'created';
+    const order = {
+      created: (a, b) => b.createdAt - a.createdAt,
+      name: (a, b) => a.title.localeCompare(b.title, 'ko', { numeric: true }),
+      opened: (a, b) => (opened[b.id] ?? 0) - (opened[a.id] ?? 0) || b.createdAt - a.createdAt
+    }[sort];
     const docs = store.all('doc', (d) => {
       if (state.section === 'trash') return d.trashed && (!query || matches(d, query));
       if (d.trashed) return false;
       if (query) return matches(d, query);
       if (state.section === 'fav') return d.fav;
       if (state.section === 'folder') return d.folder === state.folder;
+      if (state.section === 'recent') return opened[d.id] > 0;
       return true;
-    }).sort((a, b) => b.createdAt - a.createdAt);
+    }).sort(order).slice(0, recent ? 20 : Infinity);
 
     const folder = state.folder && store.get(state.folder);
     heading.replaceChildren(
-      query ? '검색 결과' : folder ? folder.name : { all: '전체 문서', fav: '즐겨찾기', trash: '휴지통' }[state.section] ?? '전체 문서',
-      folder && !query ? el('button', { onclick: folderMenu }, '폴더 관리') : '');
+      query ? '검색 결과' : folder ? folder.name : TITLES[state.section] ?? TITLES.all,
+      folder && !query ? el('button', { onclick: folderMenu }, '폴더 관리') : '',
+      el('span', { class: 'spacer' }),
+      recent ? '' : el('button', { class: 'labelled sort', onclick: sortMenu }, icon('sort'), SORTS[sort]));
 
     grid.replaceChildren(...(docs.length ? docs.map((doc) => el('article', { class: 'card' },
       el('button', { class: 'open', onclick: () => (doc.trashed ? docMenu(doc) : open(doc.id)) }, cover(doc), el('strong', {}, doc.title)),
@@ -150,17 +193,16 @@ export function openLibrary(root, user, onSignOut) {
 
   root.replaceChildren(el('div', { class: 'library' },
     el('header', { class: 'bar' },
-      el('strong', { class: 'brand' }, '가천노트'),
+      el('img', { class: 'brand', src: 'icons/logo.png', alt: 'G-Note' }),
       search,
       syncBadge(abort.signal),
       el('span', { class: 'spacer' }),
       el('span', { class: 'muted' }, user.name),
       el('button', { onclick: onSignOut }, user.local ? '나가기' : '로그아웃')),
     el('div', { class: 'bar sub' },
-      el('button', { onclick: () => create('notebook') }, icon('new'), '새 노트북'),
-      el('button', { onclick: importFiles }, 'PDF 가져오기'),
-      el('button', { onclick: () => create('whiteboard') }, '새 화이트보드'),
-      el('button', { onclick: () => create('text') }, '새 텍스트 문서')),
+      el('button', { onclick: () => create('notebook') }, icon('new'), '새 PDF'),
+      el('button', { onclick: importFiles }, icon('import'), 'PDF 가져오기'),
+      el('button', { onclick: () => create('whiteboard') }, icon('add'), '새 화이트보드')),
     el('div', { class: 'body' }, nav, el('main', {}, heading, grid))));
 
   const refresh = debounce(() => { if (!abort.signal.aborted) render(); }, 150);

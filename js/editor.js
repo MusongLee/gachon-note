@@ -23,7 +23,7 @@ const prefs = {
   penSize: 2,
   pressure: true,
   hlSize: 2,
-  hlAlpha: 0.5,
+  hlOpacity: 0.25,
   eraserSize: 10,
   shape: 'line',
   eraser: 'object',
@@ -92,7 +92,7 @@ export function openEditor(root, docId, startPage) {
 
   root.replaceChildren(el('div', { class: 'editor' },
     el('header', { class: 'bar' },
-      iconButton('archive', '보관함', () => { location.hash = ''; }),
+      iconButton('back', '보관함', () => { location.hash = ''; }),
       title,
       syncBadge(signal),
       el('span', { class: 'spacer' }),
@@ -106,7 +106,7 @@ export function openEditor(root, docId, startPage) {
     el('footer', { class: 'bar' },
       isBoard ? null : [
         pageLabel,
-        el('button', { onclick: addPage }, '페이지 추가'),
+        el('button', { class: 'labelled', onclick: addPage }, icon('add'), '페이지 추가'),
         el('button', { onclick: pageMenu }, '페이지 설정')
       ],
       el('span', { class: 'spacer' }),
@@ -391,7 +391,6 @@ export function openEditor(root, docId, startPage) {
   function paintLive() {
     cancelAnimationFrame(liveFrame);
     liveFrame = 0;
-    live.style.mixBlendMode = gesture?.type === 'draw' && gesture.item.tool === 'hl' && !gesture.item.dark ? 'multiply' : '';
     const ctx = prepare(live);
     ctx.lineWidth = 1.2 / view.s;
     ctx.strokeStyle = '#2563eb';
@@ -519,7 +518,7 @@ export function openEditor(root, docId, startPage) {
         el('div', { class: 'row' }, tool === 'pen' ? slider('굵기', 'penSize', 0.5, 10, 0.5) : slider('굵기', 'hlSize', 0.5, 10, 0.5)),
         tool === 'pen'
           ? el('div', { class: 'row' }, el('span', {}, '펜압'), segments('pressure', [[false, '일정'], [true, '필압']]))
-          : el('div', { class: 'row' }, el('span', {}, '불투명도'), segments('hlAlpha', [[0.25, '25%'], [0.5, '50%'], [0.75, '75%'], [1, '100%']])));
+          : el('div', { class: 'row' }, el('span', {}, '불투명도'), segments('hlOpacity', [[0.25, '25%'], [0.5, '50%'], [0.75, '75%'], [1, '100%']])));
       const area = stage.getBoundingClientRect();
       const anchor = dot.getBoundingClientRect();
       const left = anchor.left + anchor.width / 2 - area.left - pop.offsetWidth / 2;
@@ -556,7 +555,12 @@ export function openEditor(root, docId, startPage) {
   }
 
   function place(list, offset, pageId) {
-    const copies = list.map((i) => ({ ...transform(i, (x) => x + offset, (y) => y + offset, 1), ...identity(newItem({}, pageId)) }));
+    const group = uid();
+    const copies = list.map((i) => ({
+      ...transform(i, (x) => x + offset, (y) => y + offset, 1),
+      ...identity(newItem({}, pageId)),
+      ...(i.type !== 'image' && { group })
+    }));
     commit(copies);
     select(copies, pageId);
   }
@@ -585,7 +589,13 @@ export function openEditor(root, docId, startPage) {
       const hit = list.find((i) => i.type !== 'image' && hits(i, x, y, 9 / view.s))
         ?? list.find((i) => i.type === 'image' && hits(i, x, y, 0));
       if (hit) {
-        const group = hit.type === 'image' ? [hit] : cluster(list.filter((i) => i.type !== 'image'), hit, GROUP_GAP);
+        let group = [hit];
+        if (hit.group) group = list.filter((i) => i.group === hit.group);
+        else if (hit.type !== 'image') {
+          const id = uid();
+          group = cluster(list.filter((i) => i.type !== 'image' && !i.group), hit, GROUP_GAP);
+          store.put(group.map((i) => ({ ...i, group: id })));
+        }
         selectionPage = slot.page.id;
         selection = new Set(group.map((i) => i.id));
       }
@@ -718,7 +728,7 @@ export function openEditor(root, docId, startPage) {
         item: newItem({
           type: 'stroke', tool: hl ? 'hl' : 'pen', color: hl ? prefs.hlColor : prefs.color,
           size: hl ? prefs.hlSize * 6 : prefs.penSize, pts: [sample(e, slot)],
-          ...(hl ? { alpha: prefs.hlAlpha, ...(slot.page.color === '#1f2328' && { dark: true }) } : !prefs.pressure && { flat: true })
+          ...(hl ? { alpha: prefs.hlOpacity } : !prefs.pressure && { flat: true })
         }, slot.page.id)
       };
     }
