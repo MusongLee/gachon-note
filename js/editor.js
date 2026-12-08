@@ -479,14 +479,14 @@ export function openEditor(root, docId, startPage) {
 
   function sample(e) {
     const [x, y] = toPage(e);
-    return [round(x), round(y), e.pointerType === 'pen' ? round(e.pressure || 0.5) : 0.5];
+    return [round(x), round(y), e.pointerType === 'pen' ? round(e.pressure) : 0.5];
   }
 
   function addPoint(point) {
     const { pts } = gesture.item;
     const last = pts.at(-1);
     if (dist(last[0], last[1], point[0], point[1]) * view.s < 0.7) return;
-    point[2] = round(last[2] * 0.65 + point[2] * 0.35);
+    point[2] = last[2] && point[2] ? round(last[2] * 0.65 + point[2] * 0.35) : point[2] || last[2];
     pts.push(point);
   }
 

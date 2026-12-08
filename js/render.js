@@ -1,5 +1,4 @@
 import { getBlob } from './sync.js';
-import { getStroke } from '../vendor/perfect-freehand.mjs';
 
 const images = new Map();
 
@@ -80,38 +79,70 @@ function refine(pts, width) {
   }
   const spacing = width * 0.35;
   const near = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < spacing;
-  const kept = [out[0]];
-  let locked = true;
+  const kept = [[...out[0], true]];
   for (let i = 1; i < out.length; i++) {
     const must = sharp.has(i) || i === out.length - 1;
     if (!must && near(out[i], kept.at(-1))) continue;
-    if (must && !locked && near(out[i], kept.at(-1))) kept.pop();
-    kept.push(out[i]);
-    locked = must;
+    if (must && !kept.at(-1)[3] && near(out[i], kept.at(-1))) kept.pop();
+    kept.push([...out[i], must]);
   }
   return kept;
 }
 
-function penPath({ pts, size }) {
-  const width = size * 0.95;
-  const k = 16 / width;
-  const outline = getStroke(refine(pts, width).map(([x, y, p]) => [x * k, y * k, p]), {
-    size: 16,
-    thinning: 0.45,
-    smoothing: 0.5,
-    streamline: 0,
-    simulatePressure: false,
-    last: true
-  }).map(([x, y]) => [x / k, y / k]);
-  const path = new Path2D();
-  if (!outline.length) return path;
-  path.moveTo((outline[0][0] + outline.at(-1)[0]) / 2, (outline[0][1] + outline.at(-1)[1]) / 2);
-  outline.forEach(([x, y], i) => {
-    const [nx, ny] = outline[(i + 1) % outline.length];
-    path.quadraticCurveTo(x, y, (x + nx) / 2, (y + ny) / 2);
+function settle(pts, width) {
+  const [x, y] = pts[0];
+  const dot = pts.every((p) => Math.hypot(p[0] - x, p[1] - y) < width);
+  const early = Math.min(pts.length - 1, 4);
+  const reference = pts[early][2] || 0.3;
+  return pts.map(([px, py, p], i) => {
+    let pressure = p || reference;
+    if (i < early) pressure = Math.min(pressure, reference);
+    return [px, py, dot ? Math.min(pressure, 0.3) : pressure];
   });
-  path.closePath();
-  return path;
+}
+
+function centerline(points, step) {
+  const middle = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+  const out = [points[0]];
+  const curve = (from, control, to) => {
+    const length = Math.hypot(control[0] - from[0], control[1] - from[1]) + Math.hypot(to[0] - control[0], to[1] - control[1]);
+    const count = Math.max(1, Math.ceil(length / step));
+    for (let i = 1; i <= count; i++) {
+      const t = i / count;
+      out.push(from.slice(0, 3).map((v, k) => (1 - t) ** 2 * v + 2 * (1 - t) * t * control[k] + t * t * to[k]));
+    }
+  };
+  for (let i = 1; i < points.length - 1; i++) {
+    const point = points[i];
+    const next = middle(point, points[i + 1]);
+    if (point[3]) {
+      out.push(point, next);
+    } else curve(out.at(-1), point, next);
+  }
+  if (points.length > 1) out.push(points.at(-1));
+  return out;
+}
+
+function penRuns({ pts, size }) {
+  const width = size * 0.95;
+  const step = width * 0.03;
+  const level = (p) => Math.round((width * (1 - 0.9 * (0.5 - p))) / step) * step;
+  const line = centerline(refine(settle(pts, width), width), width * 0.25);
+  if (line.length === 1) line.push([line[0][0] + 0.01, line[0][1], line[0][2]]);
+  const runs = [];
+  for (let i = 1; i < line.length; i++) {
+    const a = line[i - 1];
+    const b = line[i];
+    const w = level((a[2] + b[2]) / 2);
+    let run = runs.at(-1);
+    if (run?.width !== w) {
+      run = { width: w, path: new Path2D() };
+      run.path.moveTo(a[0], a[1]);
+      runs.push(run);
+    }
+    run.path.lineTo(b[0], b[1]);
+  }
+  return runs;
 }
 
 export function drawStroke(ctx, item, changing = false) {
@@ -120,12 +151,15 @@ export function drawStroke(ctx, item, changing = false) {
   ctx.strokeStyle = ctx.fillStyle = color;
   ctx.lineCap = ctx.lineJoin = 'round';
   if (tool !== 'hl') {
-    let path = changing ? null : outlines.get(item);
-    if (!path) {
-      path = penPath(item);
-      if (!changing) outlines.set(item, path);
+    let runs = changing ? null : outlines.get(item);
+    if (!runs) {
+      runs = penRuns(item);
+      if (!changing) outlines.set(item, runs);
     }
-    ctx.fill(path);
+    for (const run of runs) {
+      ctx.lineWidth = run.width;
+      ctx.stroke(run.path);
+    }
   } else {
     ctx.globalAlpha *= 0.35;
     ctx.lineWidth = size;

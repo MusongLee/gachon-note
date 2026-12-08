@@ -1,8 +1,8 @@
-const CACHE = 'gachon-note-v4';
+const CACHE = 'gachon-note-v5';
 const SHELL = [
   './', 'index.html', 'styles.css', 'config.js', 'manifest.webmanifest',
   ...['app', 'auth', 'audio', 'drive', 'editor', 'export', 'geometry', 'library', 'model', 'pdf', 'render', 'status', 'store', 'sync', 'textdoc', 'util'].map((n) => `js/${n}.js`),
-  'vendor/pdf.min.mjs', 'vendor/pdf.worker.min.mjs', 'vendor/pdf-lib.esm.min.js', 'vendor/perfect-freehand.mjs'
+  'vendor/pdf.min.mjs', 'vendor/pdf.worker.min.mjs', 'vendor/pdf-lib.esm.min.js'
 ];
 
 self.addEventListener('install', (e) => {
