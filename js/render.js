@@ -45,15 +45,35 @@ export function textHeight(text, width, size) {
 
 const outlines = new WeakMap();
 
+function refine(pts, spacing) {
+  let out = pts;
+  for (let pass = 0; pass < 2; pass++) {
+    out = out.map((p, i) => (i === 0 || i === out.length - 1 ? p
+      : p.map((v, k) => (out[i - 1][k] + 2 * v + out[i + 1][k]) / 4)));
+  }
+  const kept = [out[0]];
+  for (const p of out.slice(1, -1)) {
+    if (Math.hypot(p[0] - kept.at(-1)[0], p[1] - kept.at(-1)[1]) >= spacing) kept.push(p);
+  }
+  if (out.length > 1) {
+    const end = out.at(-1);
+    if (kept.length > 1 && Math.hypot(end[0] - kept.at(-1)[0], end[1] - kept.at(-1)[1]) < spacing) kept.pop();
+    kept.push(end);
+  }
+  return kept;
+}
+
 function penPath({ pts, size }) {
-  const outline = getStroke(pts, {
-    size: size * 1.25,
-    thinning: 0.45,
-    smoothing: 0.6,
-    streamline: 0.35,
+  const width = size * 0.95;
+  const k = 16 / width;
+  const outline = getStroke(refine(pts, width * 0.4).map(([x, y, p]) => [x * k, y * k, p]), {
+    size: 16,
+    thinning: 0.35,
+    smoothing: 0.5,
+    streamline: 0.3,
     simulatePressure: false,
     last: true
-  });
+  }).map(([x, y]) => [x / k, y / k]);
   const path = new Path2D();
   if (!outline.length) return path;
   path.moveTo((outline[0][0] + outline.at(-1)[0]) / 2, (outline[0][1] + outline.at(-1)[1]) / 2);
