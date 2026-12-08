@@ -96,3 +96,5 @@ export const deleteBlob = (id) => wrap(os('blobs', 'readwrite').delete(id));
 
 export const getMeta = (key) => wrap(os('meta').get(key));
 export const setMeta = (key, value) => wrap(os('meta', 'readwrite').put(value, key));
+export const deleteMeta = (key) => wrap(os('meta', 'readwrite').delete(key));
+export const metaList = (prefix) => wrap(os('meta').getAll(IDBKeyRange.bound(prefix, `${prefix}\uffff`)));

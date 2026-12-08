@@ -23,6 +23,21 @@ export function load(blobId) {
   return docs.get(blobId);
 }
 
+export async function release(blobId, number) {
+  const page = await (await load(blobId)).getPage(number);
+  page.cleanup();
+}
+
+export async function renderRegion(blobId, number, scale, area) {
+  const page = await (await load(blobId)).getPage(number);
+  const viewport = page.getViewport({ scale, offsetX: -area.x * scale, offsetY: -area.y * scale });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil(area.w * scale);
+  canvas.height = Math.ceil(area.h * scale);
+  await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+  return canvas;
+}
+
 export async function renderPage(blobId, number, scale) {
   const page = await (await load(blobId)).getPage(number);
   const base = page.getViewport({ scale: 1 });

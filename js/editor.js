@@ -71,6 +71,9 @@ export function openEditor(root, docId, startPage) {
   let rendering = false;
   let renderTimer = 0;
   const backgrounds = new Map();
+  const details = new Map();
+  let detailTimer = 0;
+  let detailing = false;
   let penUntil = 0;
   let textEditor = null;
   let recorder = null;
@@ -390,7 +393,9 @@ export function openEditor(root, docId, startPage) {
   }
 
   const saveLocation = debounce(() => {
-    if (!signal.aborted && page) window.history.replaceState(null, '', `#doc/${docId}/${page.id}`);
+    if (signal.aborted || !page) return;
+    window.history.replaceState(null, '', `#doc/${docId}/${page.id}`);
+    saveView();
   }, 600);
 
   function updateCurrent() {
@@ -414,6 +419,7 @@ export function openEditor(root, docId, startPage) {
     showChip();
     draw();
     renderBackgrounds();
+    saveLocation();
   }
 
   function scrollBy(dx, dy) {
@@ -446,10 +452,7 @@ export function openEditor(root, docId, startPage) {
     const ratio = first ? 1 : stage.clientWidth / size.w;
     size = { w: stage.clientWidth, h: stage.clientHeight };
     if (first) {
-      if (session.view && session.width === stage.clientWidth) {
-        Object.assign(view, session.view);
-        moved();
-      } else fit();
+      if (!restoreView()) fit();
       return;
     }
     if (!isBoard && ratio !== 1) {
@@ -462,6 +465,27 @@ export function openEditor(root, docId, startPage) {
     clamp();
     draw();
     renderBackgrounds();
+  }
+
+  function saveView() {
+    const slot = page && size.w && slotOf(page.id);
+    if (!slot) return;
+    localStorage.setItem(`gn.view:${docId}`, JSON.stringify({
+      page: page.id, s: view.s, x: view.x + slot.x * view.s, y: view.y + slot.y * view.s, width: size.w
+    }));
+  }
+
+  function restoreView() {
+    const saved = JSON.parse(localStorage.getItem(`gn.view:${docId}`) || 'null');
+    const slot = saved && (!startPage || startPage === saved.page) && slotOf(saved.page);
+    if (!slot) return false;
+    const ratio = isBoard ? 1 : stage.clientWidth / saved.width;
+    view.s = saved.s * ratio;
+    view.x = saved.x * ratio - slot.x * view.s;
+    view.y = saved.y * ratio - slot.y * view.s;
+    page = slot.page;
+    moved();
+    return true;
   }
 
   function fit() {
@@ -514,6 +538,65 @@ export function openEditor(root, docId, startPage) {
 
   function renderBackgrounds() {
     renderTimer ||= setTimeout(drainBackgrounds, 120);
+    clearTimeout(detailTimer);
+    detailTimer = setTimeout(sharpen, 220);
+  }
+
+  const baseScale = (p) => Math.max(1, Math.min(view.s * devicePixelRatio, Math.sqrt(6e6 / (p.w * p.h))));
+
+  function dropDetail(id) {
+    const entry = details.get(id);
+    if (!entry) return;
+    entry.canvas.width = 0;
+    details.delete(id);
+  }
+
+  async function sharpen() {
+    if (signal.aborted) return;
+    if (detailing || gesture || momentum) {
+      clearTimeout(detailTimer);
+      detailTimer = setTimeout(sharpen, 220);
+      return;
+    }
+    detailing = true;
+    try {
+      const scale = view.s * devicePixelRatio;
+      const shown = visibleSlots().filter((l) => l.page.bg);
+      for (const id of [...details.keys()]) if (!shown.some((l) => l.page.id === id)) dropDetail(id);
+      for (const slot of shown) {
+        const p = slot.page;
+        if (scale <= baseScale(p) * 1.05) {
+          dropDetail(p.id);
+          continue;
+        }
+        const left = -view.x / view.s - slot.x;
+        const top = -view.y / view.s - slot.y;
+        const w = stage.clientWidth / view.s;
+        const h = stage.clientHeight / view.s;
+        const clip = (margin) => {
+          const x = Math.max(0, left - w * margin);
+          const y = Math.max(0, top - h * margin);
+          return { x, y, w: Math.min(p.w, left + w * (1 + margin)) - x, h: Math.min(p.h, top + h * (1 + margin)) - y };
+        };
+        const seen = clip(0);
+        if (seen.w <= 0 || seen.h <= 0) continue;
+        const have = details.get(p.id);
+        if (have && have.blob === p.bg.blob && have.n === p.bg.n && Math.abs(have.scale - scale) < scale * 0.02
+          && have.x <= seen.x + 0.5 && have.y <= seen.y + 0.5 && have.x + have.w >= seen.x + seen.w - 0.5 && have.y + have.h >= seen.y + seen.h - 0.5) continue;
+        const area = clip(0.12);
+        const canvas = await pdf.renderRegion(p.bg.blob, p.bg.n, scale, area);
+        if (signal.aborted) {
+          canvas.width = 0;
+          break;
+        }
+        dropDetail(p.id);
+        details.set(p.id, { ...area, w: canvas.width / scale, h: canvas.height / scale, canvas, scale, blob: p.bg.blob, n: p.bg.n });
+        draw();
+      }
+    } catch (error) {
+      console.warn(error);
+    }
+    detailing = false;
   }
 
   async function drainBackgrounds() {
@@ -525,7 +608,7 @@ export function openEditor(root, docId, startPage) {
         const shown = visibleSlots();
         const wanted = [...shown, ...visibleSlots(1).filter((l) => !shown.includes(l))].filter((l) => l.page.bg);
         const target = wanted.map(({ page: p }) => {
-          const scale = Math.max(1, Math.min(view.s * devicePixelRatio, Math.sqrt(6e6 / (p.w * p.h))));
+          const scale = baseScale(p);
           const have = backgrounds.get(p.id);
           const stale = !have || have.blob !== p.bg.blob || have.n !== p.bg.n || Math.abs(have.scale - scale) > scale * 0.2;
           return stale ? { p, scale } : null;
@@ -535,6 +618,7 @@ export function openEditor(root, docId, startPage) {
           if (wanted.some((l) => l.page.id === id)) continue;
           entry.canvas.width = 0;
           backgrounds.delete(id);
+          pdf.release(entry.blob, entry.n).catch(() => {});
         }
         if (!target || signal.aborted) break;
         const { p, scale } = target;
@@ -559,6 +643,7 @@ export function openEditor(root, docId, startPage) {
   }
 
   function draw() {
+    if (signal.aborted) return;
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(paint);
   }
@@ -582,6 +667,8 @@ export function openEditor(root, docId, startPage) {
         if (p.bg) {
           const entry = backgrounds.get(p.id);
           if (entry) ctx.drawImage(entry.canvas, 0, 0, p.w, p.h);
+          const detail = details.get(p.id);
+          if (detail && detail.blob === p.bg.blob && detail.n === p.bg.n) ctx.drawImage(detail.canvas, detail.x, detail.y, detail.w, detail.h);
         } else drawTemplate(ctx, p, { x: 0, y: 0, w: p.w, h: p.h });
       }
       for (const item of items(p.id)) {
@@ -1505,6 +1592,8 @@ export function openEditor(root, docId, startPage) {
     panel = panel === name ? null : name;
     side.hidden = !panel;
     renderPanel();
+    const current = panel === 'pages' && side.querySelector('.thumb.on');
+    if (current) side.scrollTop += current.getBoundingClientRect().top - side.getBoundingClientRect().top - 40;
   }
 
   const panelHead = (text) => el('div', { class: 'side-head' },
@@ -1514,6 +1603,8 @@ export function openEditor(root, docId, startPage) {
   const thumbs = new Map();
   function renderPanel() {
     if (!panel) return;
+    pending.clear();
+    near.clear();
     if (panel === 'recordings') {
       const list = recordingsOf(docId);
       side.replaceChildren(
@@ -1541,16 +1632,47 @@ export function openEditor(root, docId, startPage) {
         el('span', {}, `${i + 1}${p.bookmark ? ' · Bookmarked' : ''}`));
       const key = `${p.id}:${p.u}:${itemsOf(p.id).reduce((m, it) => Math.max(m, it.u), 0)}:${itemsOf(p.id).length}`;
       const cached = thumbs.get(key);
-      if (cached) holder.prepend(cached);
-      else {
-        pageCanvas(p, 0.25).then(({ canvas }) => {
-          thumbs.set(key, canvas);
-          holder.querySelector('canvas')?.remove();
-          holder.prepend(canvas);
-        }).catch(() => {});
-      }
+      const width = Math.min(150, (200 * p.w) / p.h);
+      const frame = el('div', { class: 'thumb-page', style: `width:${p.infinite ? 150 : width}px;aspect-ratio:${p.w}/${p.h}` });
+      if (cached) frame.append(cached);
+      else pending.set(holder, { page: p, key, frame });
+      holder.prepend(frame);
       return holder;
     }));
+    thumbWatcher?.disconnect();
+    thumbWatcher = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) near.add(entry.target);
+        else near.delete(entry.target);
+      }
+      drawThumbs();
+    }, { root: side, rootMargin: '300px 0px' });
+    for (const holder of pending.keys()) thumbWatcher.observe(holder);
+  }
+
+  let thumbWatcher = null;
+  let thumbing = false;
+  const pending = new Map();
+  const near = new Set();
+
+  async function drawThumbs() {
+    if (thumbing) return;
+    thumbing = true;
+    for (;;) {
+      const holder = [...near].find((node) => node.isConnected && pending.has(node));
+      if (!holder || signal.aborted || panel !== 'pages') break;
+      const { page: p, key, frame } = pending.get(holder);
+      pending.delete(holder);
+      try {
+        const canvas = thumbs.get(key) ?? (await pageCanvas(p, 0.25)).canvas;
+        thumbs.set(key, canvas);
+        frame.replaceChildren(canvas);
+        if (p.bg && !backgrounds.has(p.id)) await pdf.release(p.bg.blob, p.bg.n);
+      } catch (error) {
+        console.warn(error);
+      }
+    }
+    thumbing = false;
   }
   function markThumb() {
     for (const node of side.querySelectorAll('.thumb')) node.classList.toggle('on', node.dataset.page === page.id);
@@ -1592,6 +1714,8 @@ export function openEditor(root, docId, startPage) {
     if (changed.some((r) => r.doc === docId || r.del)) refreshPanel();
   });
 
+  addEventListener('pagehide', saveView, { signal });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) saveView(); }, { signal });
   const observer = new ResizeObserver(onResize);
   relayout();
   observer.observe(stage);
@@ -1603,8 +1727,9 @@ export function openEditor(root, docId, startPage) {
   return () => {
     finishText();
     if (page) {
-      Object.assign(session, { page: page.id, view: { ...view }, width: size.w });
+      session.page = page.id;
       rememberPage(docId, page.id);
+      saveView();
     }
     clearTimeout(chipTimer);
     abort.abort();
@@ -1613,7 +1738,11 @@ export function openEditor(root, docId, startPage) {
     clearInterval(ticker);
     clearTimeout(renderTimer);
     stopMomentum();
-    for (const entry of backgrounds.values()) entry.canvas.width = 0;
+    clearTimeout(detailTimer);
+    cancelAnimationFrame(frame);
+    for (const entry of [...backgrounds.values(), ...details.values()]) entry.canvas.width = 0;
+    backgrounds.clear();
+    details.clear();
     player.stop();
     recorder?.stop();
     recorder = null;

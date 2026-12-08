@@ -6,6 +6,7 @@ import { openLibrary, markOpened } from './library.js';
 import { openEditor } from './editor.js';
 import { openTextDoc } from './textdoc.js';
 import { el, toast } from './util.js';
+import { recoverRecordings } from './audio.js';
 
 const root = document.getElementById('app');
 let user = null;
@@ -19,6 +20,7 @@ function route() {
   if (!user) return;
   const [, docId, pageId] = location.hash.match(/^#doc\/([^/]+)\/?(.*)$/) ?? [];
   if (!docId) {
+    localStorage.removeItem('gn.last');
     close = openLibrary(root, user, leave);
     return;
   }
@@ -30,6 +32,7 @@ function route() {
   } else if (doc.trashed) location.hash = '';
   else {
     markOpened(docId);
+    localStorage.setItem('gn.last', docId);
     close = doc.type === 'text' ? openTextDoc(root, docId) : openEditor(root, docId, pageId);
   }
 }
@@ -38,8 +41,12 @@ async function enter(next) {
   user = next;
   await store.open(next.email);
   navigator.storage?.persist?.();
-  if (!next.local) sync.start();
+  if (next.local) localStorage.setItem('gn.trial', '1');
+  else sync.start();
+  const last = localStorage.getItem('gn.last');
+  if (!location.hash && last && store.get(last) && !store.get(last).trashed) history.replaceState(null, '', `#doc/${last}`);
   route();
+  recoverRecordings().then((count) => { if (count) toast('An interrupted recording was recovered'); }).catch(() => {});
 }
 
 function leave() {
@@ -48,6 +55,8 @@ function leave() {
   close = null;
   user = null;
   auth.signOut();
+  localStorage.removeItem('gn.trial');
+  localStorage.removeItem('gn.last');
   history.replaceState(null, '', location.pathname);
   showLogin();
 }
@@ -82,6 +91,7 @@ function showLogin() {
 addEventListener('hashchange', route);
 const saved = auth.profile();
 if (auth.configured() && saved) enter(saved).catch((error) => toast(error.message));
+else if (!auth.configured() && localStorage.getItem('gn.trial')) enter({ email: 'local', name: 'Trial mode', local: true }).catch((error) => toast(error.message));
 else showLogin();
 
 document.documentElement.classList.toggle('standalone', navigator.standalone === true);

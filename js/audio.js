@@ -3,6 +3,33 @@ import { getBlob } from './sync.js';
 import { uid } from './util.js';
 
 const SEGMENT = 5 * 60 * 1000;
+const SAVE_EVERY = 5000;
+const DRAFT = 'draft:';
+
+function hold(id) {
+  let release = () => {};
+  navigator.locks?.request(DRAFT + id, () => new Promise((resolve) => { release = resolve; }));
+  return () => release();
+}
+
+async function keep({ id, doc, start, dur, blob }) {
+  if (!store.get(id)) await store.put([{ id, kind: 'rec', doc, blob: await store.addBlob(blob), start, dur }]);
+  await store.deleteMeta(DRAFT + id);
+}
+
+export async function recoverRecordings() {
+  let count = 0;
+  for (const draft of await store.metaList(DRAFT)) {
+    const restore = async (lock) => {
+      if (lock === null || !store.get(draft.doc)) return;
+      await keep(draft);
+      count++;
+    };
+    if (navigator.locks) await navigator.locks.request(DRAFT + draft.id, { ifAvailable: true }, restore);
+    else await restore();
+  }
+  return count;
+}
 
 export async function createRecorder(docId) {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -13,15 +40,28 @@ export async function createRecorder(docId) {
 
   const begin = () => {
     const chunks = [];
+    const id = uid();
     const start = Date.now();
+    const release = hold(id);
+    let saved = start;
+    let writing = Promise.resolve();
     recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 64000 });
-    recorder.ondataavailable = (e) => chunks.push(e.data);
     const current = recorder;
+    const snapshot = () => ({ id, doc: docId, start, dur: (Date.now() - start) / 1000, blob: new Blob(chunks, { type: current.mimeType }) });
+    current.ondataavailable = (e) => {
+      if (!e.data.size) return;
+      chunks.push(e.data);
+      if (current.state !== 'recording' || (Date.now() - saved < SAVE_EVERY && !document.hidden)) return;
+      saved = Date.now();
+      const draft = snapshot();
+      writing = writing.then(() => store.setMeta(DRAFT + id, draft)).catch(() => {});
+    };
     saving = Promise.all([saving, new Promise((resolve) => {
       current.onstop = async () => {
-        const dur = (Date.now() - start) / 1000;
-        const blob = await store.addBlob(new Blob(chunks, { type: current.mimeType }));
-        await store.put([{ id: uid(), kind: 'rec', doc: docId, blob, start, dur }]);
+        const last = snapshot();
+        await writing;
+        await keep(last);
+        release();
         resolve();
       };
     })]);
@@ -30,11 +70,15 @@ export async function createRecorder(docId) {
   };
   begin();
 
+  const flush = () => { if (document.hidden && recorder.state === 'recording') recorder.requestData(); };
+  document.addEventListener('visibilitychange', flush);
+
   return {
     startedAt: Date.now(),
     async stop() {
+      document.removeEventListener('visibilitychange', flush);
       clearTimeout(rotate);
-      recorder.stop();
+      if (recorder.state !== 'inactive') recorder.stop();
       await saving;
       stream.getTracks().forEach((t) => t.stop());
     }
