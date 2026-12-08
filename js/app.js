@@ -84,4 +84,5 @@ const saved = auth.profile();
 if (auth.configured() && saved) enter(saved).catch((error) => toast(error.message));
 else showLogin();
 
+document.documentElement.classList.toggle('standalone', navigator.standalone === true);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

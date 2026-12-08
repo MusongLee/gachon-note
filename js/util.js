@@ -70,6 +70,32 @@ export const choose = (title, options) => openDialog(title, null, [
   { label: 'Cancel', value: () => null }
 ]);
 
+export function dropdown(anchor, options) {
+  const box = anchor instanceof Element ? anchor.getBoundingClientRect() : anchor;
+  return new Promise((resolve) => {
+    const abort = new AbortController();
+    const close = (value = null) => {
+      abort.abort();
+      layer.remove();
+      resolve(value);
+    };
+    const menu = el('div', { class: 'menu' }, options.map((o) => el('button', {
+      disabled: o.disabled,
+      class: [o.checked && 'checked', o.danger && 'danger'].filter(Boolean).join(' '),
+      onclick: () => close(o.value)
+    }, o.label)));
+    const layer = el('div', { class: 'menu-layer', onclick: (e) => { if (e.target === layer) close(); } }, menu);
+    document.body.append(layer);
+    const below = box.bottom + 6;
+    const top = below + menu.offsetHeight <= innerHeight - 8 ? below : Math.max(8, box.top - menu.offsetHeight - 6);
+    menu.style.top = `${top}px`;
+    menu.style.left = `${Math.max(8, Math.min(innerWidth - menu.offsetWidth - 8, box.right - menu.offsetWidth))}px`;
+    addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); }, { signal: abort.signal });
+    addEventListener('hashchange', () => close(), { signal: abort.signal });
+    addEventListener('resize', () => close(), { signal: abort.signal });
+  });
+}
+
 export function download(blob, name) {
   const url = URL.createObjectURL(blob);
   const a = el('a', { href: url, download: name.replace(/[\\/:*?"<>|]/g, '_') });

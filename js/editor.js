@@ -6,7 +6,7 @@ import { drawItem, drawStroke, drawTemplate, textHeight, FONT } from './render.j
 import { bounds, hits, densify, dist, transform, cluster } from './geometry.js';
 import { createRecorder, createPlayer } from './audio.js';
 import { exportDoc, exportImage, pageCanvas } from './export.js';
-import { el, uid, toast, ask, confirmDialog, choose, pickFile, debounce, download, icon } from './util.js';
+import { el, uid, toast, ask, confirmDialog, choose, pickFile, debounce, download, icon, dropdown } from './util.js';
 import { syncBadge } from './status.js';
 import { tabStrip, rememberPage } from './tabs.js';
 
@@ -52,6 +52,8 @@ export function openEditor(root, docId, startPage) {
   let chipTimer = 0;
   let jumping = false;
   let scrubbing = false;
+  let focused = false;
+  let source = null;
   let gesture = null;
   let selection = new Set();
   let selectionPage = null;
@@ -123,7 +125,8 @@ export function openEditor(root, docId, startPage) {
       iconButton('photo', 'Photo', addImage),
       recordButton,
       iconButton('recordings', 'Recordings', () => togglePanel('recordings')),
-      iconButton('share', 'Export', exportMenu)),
+      iconButton('share', 'Export', exportMenu),
+      iconButton('settings', 'Settings', (e) => dropdown(e.currentTarget, [{ label: 'No settings yet', disabled: true }]))),
     modes,
     el('div', { class: 'bar sub tool-bar' }, toolbar, pageTools),
     tabs.node,
@@ -498,6 +501,14 @@ export function openEditor(root, docId, startPage) {
     }
     paintLive();
     placeSeek();
+    markPicked();
+  }
+
+  function markPicked() {
+    if (panel !== 'recordings') return;
+    const item = soundSelected();
+    const ids = item ? chain(item.rec) : playback ? [playback.rec.id] : [];
+    for (const row of side.querySelectorAll('.rec-row')) row.classList.toggle('picked', ids.includes(row.dataset.row));
   }
 
   function drawLive() {
@@ -614,8 +625,22 @@ export function openEditor(root, docId, startPage) {
     onclick: () => { prefs[key] = value; savePrefs(); renderOptions(); }
   }, label));
 
+  function setFocus(next) {
+    if (focused === next) return;
+    focused = next;
+    const from = stage.getBoundingClientRect();
+    stage.closest('.editor').classList.toggle('focus', focused);
+    const to = stage.getBoundingClientRect();
+    closeJump();
+    view.x += from.left - to.left;
+    view.y += from.top - to.top;
+    size = { w: stage.clientWidth, h: stage.clientHeight };
+    onResize();
+  }
+
   function renderOptions() {
     const { tool } = prefs;
+    if (tool) setFocus(false);
     for (const button of toolbar.querySelectorAll('[data-tool]')) {
       const on = button.dataset.tool === tool;
       button.classList.toggle('on', on);
@@ -701,6 +726,7 @@ export function openEditor(root, docId, startPage) {
   const duplicateSelection = () => selection.size && place(selected(), 18, selectionPage);
   function deleteSelection() {
     if (!selection.size) return;
+    if (selected().some((i) => i.type === 'audio' && player.current && chain(i.rec).includes(player.current.id))) player.stop();
     commit([...selection].map(tombstone));
     selection.clear();
     renderOptions();
@@ -710,6 +736,7 @@ export function openEditor(root, docId, startPage) {
 
   function tapSelect(point) {
     const slot = slotAt(point);
+    const had = selection.size;
     selection.clear();
     if (slot) {
       const x = point[0] - slot.x;
@@ -730,6 +757,7 @@ export function openEditor(root, docId, startPage) {
         selection = new Set(group.map((i) => i.id));
       }
     }
+    if (!had && !selection.size) setFocus(!focused);
     renderOptions();
     draw();
   }
@@ -948,6 +976,7 @@ export function openEditor(root, docId, startPage) {
     sync.hold();
     if (!layout.length) return;
     if (textEditor) { finishText(); return; }
+    const dismissed = jumping;
     closeJump();
     const touch = e.pointerType === 'touch';
     if (touch && Date.now() < penUntil) return;
@@ -977,7 +1006,7 @@ export function openEditor(root, docId, startPage) {
     const tool = eraserButton ? 'eraser' : prefs.tool;
     if (tool) {
       if ((touch && !prefs.finger) || !startTool(e, tool)) startPan(e, false);
-    } else if (!grabSelection(e)) startPan(e, !wasFlinging);
+    } else if (!grabSelection(e)) startPan(e, !wasFlinging && !dismissed);
   }, { signal });
 
   live.addEventListener('pointermove', (e) => {
@@ -1283,6 +1312,7 @@ export function openEditor(root, docId, startPage) {
       toast('This recording is not available');
       return;
     }
+    source = item.id;
     const current = player.current && chain(item.rec).includes(player.current.id) ? player.current : null;
     if (current && !player.audio.paused) player.audio.pause();
     else play(current && !player.audio.ended ? current : rec);
@@ -1378,17 +1408,20 @@ export function openEditor(root, docId, startPage) {
         panelHead('Recordings'),
         recorder ? el('p', { class: 'rec-live' }, elapsed()) : '',
         list.length || recorder ? '' : el('p', { class: 'muted' }, 'No recordings'),
-        ...list.map((rec) => el('div', { class: 'rec-row' },
+        ...list.map((rec) => el('div', { class: 'rec-row', 'data-row': rec.id },
           el('span', {}, `${new Date(rec.start).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} (${clock(rec.dur)})`),
           el('button', {
             class: 'iconic', 'data-rec': rec.id,
-            onclick: () => (playback?.rec.id === rec.id ? player.audio.pause() : play(rec))
+            onclick: () => {
+              if (playback?.rec.id === rec.id) { player.audio.pause(); return; }
+              source = null;
+              play(rec);
+            }
           }),
-          el('button', { class: 'labelled', onclick: () => placeSound(rec) }, icon('add'), 'Add'),
-          el('button', { class: 'iconic', 'aria-label': 'Delete recording', onclick: () => removeRecording(rec) }, icon('trash')))),
-        player.audio);
-      player.audio.controls = true;
+          el('button', { class: 'iconic', 'aria-label': 'Add to page', title: 'Add to page', onclick: () => placeSound(rec) }, icon('add')),
+          el('button', { class: 'iconic remove', 'aria-label': 'Delete recording', title: 'Delete recording', onclick: () => removeRecording(rec) }, icon('trash')))));
       markPlaying();
+      markPicked();
       return;
     }
     side.replaceChildren(panelHead('Pages'), ...pagesOf(docId).map((p, i) => {
@@ -1418,6 +1451,10 @@ export function openEditor(root, docId, startPage) {
 
   const unsubscribe = store.onChange((changed) => {
     index = null;
+    if (source && !store.get(source)) {
+      source = null;
+      player.stop();
+    }
     if (!store.get(docId) || store.get(docId).trashed) { location.hash = ''; return; }
     const before = slotOf(page?.id);
     relayout();

@@ -1,7 +1,7 @@
 import * as store from './store.js';
 import * as model from './model.js';
 import { exportDoc, pageCanvas } from './export.js';
-import { el, ask, confirmDialog, choose, pickFile, toast, debounce, uid, icon } from './util.js';
+import { el, ask, confirmDialog, pickFile, toast, debounce, uid, icon, dropdown } from './util.js';
 import { syncBadge } from './status.js';
 
 const TYPES = { notebook: 'PDF', whiteboard: 'Whiteboard', text: 'Text' };
@@ -47,29 +47,30 @@ export function openLibrary(root, user, onSignOut) {
     if (name) await store.put([{ id: uid(), kind: 'folder', name }]);
   }
 
-  async function docMenu(doc) {
+  async function docMenu(doc, anchor) {
+    const box = anchor.getBoundingClientRect();
     if (doc.trashed) {
-      const action = await choose(doc.title, [{ label: 'Restore', value: 'restore' }, { label: 'Delete permanently', value: 'destroy' }]);
+      const action = await dropdown(box, [{ label: 'Restore', value: 'restore' }, { label: 'Delete permanently', value: 'destroy', danger: true }]);
       if (action === 'restore') await store.patch(doc.id, { trashed: 0 });
       if (action === 'destroy' && await confirmDialog(`Permanently delete "${doc.title}"? This cannot be undone`)) await model.destroyDoc(doc.id);
       return;
     }
-    const action = await choose(doc.title, [
+    const action = await dropdown(box, [
       { label: 'Rename', value: 'rename' },
       { label: doc.fav ? 'Remove from Favorites' : 'Add to Favorites', value: 'fav' },
       { label: 'Move to folder', value: 'move' },
       { label: 'Duplicate', value: 'copy' },
       { label: 'Export as PDF', value: 'export' },
-      { label: 'Move to Trash', value: 'trash' }
+      { label: 'Move to Trash', value: 'trash', danger: true }
     ]);
     if (action === 'rename') {
       const title = await ask('Rename', doc.title);
       if (title) await store.patch(doc.id, { title });
     } else if (action === 'fav') await store.patch(doc.id, { fav: !doc.fav });
     else if (action === 'move') {
-      const folder = await choose('Move to folder', [
-        { label: 'No folder', value: 'none' },
-        ...store.all('folder').map((f) => ({ label: f.name, value: f.id }))
+      const folder = await dropdown(box, [
+        { label: 'No folder', value: 'none', checked: !doc.folder },
+        ...store.all('folder').map((f) => ({ label: f.name, value: f.id, checked: doc.folder === f.id }))
       ]);
       if (folder) await store.patch(doc.id, { folder: folder === 'none' ? null : folder });
     } else if (action === 'copy') await model.duplicateDoc(doc.id);
@@ -77,16 +78,17 @@ export function openLibrary(root, user, onSignOut) {
     else if (action === 'trash') await store.patch(doc.id, { trashed: Date.now() });
   }
 
-  async function sortMenu() {
-    const sort = await choose('Sort by', Object.entries(SORTS).map(([value, label]) => ({ value, label })));
+  async function sortMenu(e) {
+    const current = localStorage.getItem('gn.sort') || 'created';
+    const sort = await dropdown(e.currentTarget, Object.entries(SORTS).map(([value, label]) => ({ value, label, checked: value === current })));
     if (!sort) return;
     localStorage.setItem('gn.sort', sort);
     render();
   }
 
-  async function folderMenu() {
+  async function folderMenu(e) {
     const folder = store.get(state.folder);
-    const action = await choose(folder.name, [{ label: 'Rename', value: 'rename' }, { label: 'Delete folder', value: 'delete' }]);
+    const action = await dropdown(e.currentTarget, [{ label: 'Rename', value: 'rename' }, { label: 'Delete folder', value: 'delete', danger: true }]);
     if (action === 'rename') {
       const name = await ask('Folder name', folder.name);
       if (name) await store.patch(folder.id, { name });
@@ -185,10 +187,10 @@ export function openLibrary(root, user, onSignOut) {
       recent ? '' : el('button', { class: 'labelled sort', onclick: sortMenu }, icon('sort'), SORTS[sort]));
 
     grid.replaceChildren(...(docs.length ? docs.map((doc) => el('article', { class: 'card' },
-      el('button', { class: 'open', onclick: () => (doc.trashed ? docMenu(doc) : open(doc.id)) }, cover(doc), el('strong', {}, doc.title)),
+      el('button', { class: 'open', onclick: (e) => (doc.trashed ? docMenu(doc, e.currentTarget) : open(doc.id)) }, cover(doc), el('strong', {}, doc.title)),
       el('div', { class: 'meta' },
         el('span', {}, `${TYPES[doc.type]}${doc.fav ? ' · Favorite' : ''}`),
-        el('button', { class: 'bare', 'aria-label': 'More', title: 'More', onclick: () => docMenu(doc) }, icon('more'))))) : [el('p', { class: 'muted' }, 'No documents')]));
+        el('button', { class: 'bare', 'aria-label': 'More', title: 'More', onclick: (e) => docMenu(doc, e.currentTarget) }, icon('more'))))) : [el('p', { class: 'muted' }, 'No documents')]));
   }
 
   root.replaceChildren(el('div', { class: 'library' },
@@ -200,7 +202,7 @@ export function openLibrary(root, user, onSignOut) {
       el('span', { class: 'muted' }, user.name),
       el('button', { onclick: onSignOut }, user.local ? 'Exit' : 'Sign out')),
     el('div', { class: 'bar sub' },
-      el('button', { onclick: () => create('notebook') }, icon('new'), 'New PDF'),
+      el('button', { class: 'primary', onclick: () => create('notebook') }, icon('new'), 'New PDF'),
       el('button', { onclick: importFiles }, icon('import'), 'Import PDF'),
       el('button', { onclick: () => create('whiteboard') }, icon('add'), 'New Whiteboard')),
     el('div', { class: 'body' }, nav, el('main', {}, heading, grid))));
