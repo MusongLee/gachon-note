@@ -14,7 +14,8 @@ button.recording { background: #dc2626; border-color: #dc2626; color: #fff; }
 .bar { display: flex; align-items: center; gap: 6px; padding: 7px 10px; background: #fff; border-bottom: 1px solid #e5e7eb; overflow-x: auto; flex-shrink: 0; }
 header.bar { padding-top: calc(7px + env(safe-area-inset-top)); }
 footer.bar { border-top: 1px solid #e5e7eb; border-bottom: 0; }
-.editor .bar { -webkit-user-select: none; user-select: none; }
+.editor { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+.editor textarea { -webkit-user-select: text; user-select: text; }
 .brand { font-size: 17px; margin-right: 8px; white-space: nowrap; }
 input[type="search"] { padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 8px; min-width: 150px; width: 280px; }
 .sync { font-size: 12px; }

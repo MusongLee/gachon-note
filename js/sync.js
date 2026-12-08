@@ -9,6 +9,8 @@ let running = false;
 let again = false;
 let active = false;
 let status = 'local';
+let quietUntil = 0;
+let heldSince = 0;
 const statusListeners = new Set();
 
 export const getStatus = () => status;
@@ -35,6 +37,9 @@ export function stop() {
   setStatus('local');
 }
 export const poke = () => schedule(400);
+export function hold(ms = 1200) {
+  quietUntil = Date.now() + ms;
+}
 
 function schedule(ms) {
   if (!active) return;
@@ -48,6 +53,14 @@ addEventListener('online', () => schedule(0));
 document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(0); });
 
 async function tick() {
+  if (Date.now() < quietUntil) {
+    heldSince ||= Date.now();
+    if (Date.now() - heldSince < 15000) {
+      schedule(quietUntil - Date.now() + 50);
+      return;
+    }
+  }
+  heldSince = 0;
   running = true;
   again = false;
   let delay = 2500;

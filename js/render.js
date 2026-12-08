@@ -1,4 +1,5 @@
 import { getBlob } from './sync.js';
+import { getStroke } from '../vendor/perfect-freehand.mjs';
 
 const images = new Map();
 
@@ -42,37 +43,51 @@ export function textHeight(text, width, size) {
   return wrapText(measurer, text, width).length * size * 1.35;
 }
 
-export function drawStroke(ctx, item) {
+const outlines = new WeakMap();
+
+function penPath({ pts, size }) {
+  const outline = getStroke(pts, {
+    size: size * 1.25,
+    thinning: 0.45,
+    smoothing: 0.6,
+    streamline: 0.35,
+    simulatePressure: false,
+    last: true
+  });
+  const path = new Path2D();
+  if (!outline.length) return path;
+  path.moveTo((outline[0][0] + outline.at(-1)[0]) / 2, (outline[0][1] + outline.at(-1)[1]) / 2);
+  outline.forEach(([x, y], i) => {
+    const [nx, ny] = outline[(i + 1) % outline.length];
+    path.quadraticCurveTo(x, y, (x + nx) / 2, (y + ny) / 2);
+  });
+  path.closePath();
+  return path;
+}
+
+export function drawStroke(ctx, item, changing = false) {
   const { pts, size, color, tool } = item;
   ctx.save();
   ctx.strokeStyle = ctx.fillStyle = color;
   ctx.lineCap = ctx.lineJoin = 'round';
-  if (pts.length === 1) {
-    if (tool === 'hl') ctx.globalAlpha *= 0.35;
-    ctx.beginPath();
-    ctx.arc(pts[0][0], pts[0][1], size / 2, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (tool === 'hl') {
+  if (tool !== 'hl') {
+    let path = changing ? null : outlines.get(item);
+    if (!path) {
+      path = penPath(item);
+      if (!changing) outlines.set(item, path);
+    }
+    ctx.fill(path);
+  } else {
     ctx.globalAlpha *= 0.35;
     ctx.lineWidth = size;
     ctx.beginPath();
-    ctx.moveTo(pts[0][0], pts[0][1]);
-    for (const [x, y] of pts.slice(1)) ctx.lineTo(x, y);
-    ctx.stroke();
-  } else {
-    let [px, py] = pts[0];
-    for (let i = 1; i < pts.length; i++) {
-      const [x, y, p] = pts[i];
-      const last = i === pts.length - 1;
-      const mx = last ? x : (x + pts[i + 1][0]) / 2;
-      const my = last ? y : (y + pts[i + 1][1]) / 2;
-      ctx.lineWidth = size * (0.4 + p * 1.2);
-      ctx.beginPath();
-      ctx.moveTo(px, py);
-      ctx.quadraticCurveTo(x, y, mx, my);
+    if (pts.length === 1) {
+      ctx.arc(pts[0][0], pts[0][1], size / 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (const [x, y] of pts.slice(1)) ctx.lineTo(x, y);
       ctx.stroke();
-      px = mx;
-      py = my;
     }
   }
   ctx.restore();

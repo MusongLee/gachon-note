@@ -2,7 +2,7 @@ import * as store from './store.js';
 import * as sync from './sync.js';
 import * as pdf from './pdf.js';
 import { pagesOf, itemsOf, recordingsOf, newPage, pdfPages } from './model.js';
-import { drawItem, drawTemplate, textHeight, FONT } from './render.js';
+import { drawItem, drawStroke, drawTemplate, textHeight, FONT } from './render.js';
 import { bounds, hits, densify, dist, inPolygon, outline, transform } from './geometry.js';
 import { createRecorder, createPlayer } from './audio.js';
 import { exportDoc, exportImage, pageCanvas } from './export.js';
@@ -43,6 +43,7 @@ export function openEditor(root, docId, startPage) {
   let playback = null;
   let panel = null;
   let frame = 0;
+  let liveFrame = 0;
   let spaceDown = false;
 
   const base = el('canvas', { class: 'layer' });
@@ -186,9 +187,16 @@ export function openEditor(root, docId, startPage) {
     paintLive();
   }
 
+  function drawLive() {
+    liveFrame ||= requestAnimationFrame(paintLive);
+  }
+
   function paintLive() {
+    cancelAnimationFrame(liveFrame);
+    liveFrame = 0;
     const ctx = prepare(live);
-    if (gesture?.type === 'draw' || gesture?.type === 'shape') drawItem(ctx, gesture.item);
+    if (gesture?.type === 'draw') drawStroke(ctx, gesture.item, true);
+    else if (gesture?.type === 'shape') drawItem(ctx, gesture.item);
     ctx.lineWidth = 1.2 / view.s;
     ctx.strokeStyle = '#2563eb';
     if (gesture?.type === 'lasso') {
@@ -474,6 +482,14 @@ export function openEditor(root, docId, startPage) {
     return [round(x), round(y), e.pointerType === 'pen' ? round(e.pressure || 0.5) : 0.5];
   }
 
+  function addPoint(point) {
+    const { pts } = gesture.item;
+    const last = pts.at(-1);
+    if (dist(last[0], last[1], point[0], point[1]) * view.s < 0.7) return;
+    point[2] = round(last[2] * 0.65 + point[2] * 0.35);
+    pts.push(point);
+  }
+
   const touchList = () => [...pointers.values()].filter((p) => p.type === 'touch');
   const pinchState = () => {
     const [a, b] = touchList();
@@ -490,8 +506,13 @@ export function openEditor(root, docId, startPage) {
     draw();
   }
 
+  for (const type of ['touchstart', 'touchmove', 'touchend']) {
+    live.addEventListener(type, (e) => e.preventDefault(), { passive: false, signal });
+  }
+
   live.addEventListener('pointerdown', (e) => {
     e.preventDefault();
+    sync.hold();
     if (!page) return;
     if (textEditor) { finishText(); return; }
     const touch = e.pointerType === 'touch';
@@ -517,6 +538,7 @@ export function openEditor(root, docId, startPage) {
     if (!pointers.has(e.pointerId)) return;
     pointers.set(e.pointerId, local(e));
     if (!gesture) return;
+    sync.hold();
     if (gesture.type === 'pinch') {
       if (touchList().length < 2) return;
       const next = pinchState();
@@ -536,8 +558,8 @@ export function openEditor(root, docId, startPage) {
       draw();
     } else if (gesture.type === 'draw') {
       const coalesced = e.getCoalescedEvents?.() ?? [];
-      for (const each of coalesced.length ? coalesced : [e]) gesture.item.pts.push(sample(each));
-      paintLive();
+      for (const each of coalesced.length ? coalesced : [e]) addPoint(sample(each));
+      drawLive();
     } else if (gesture.type === 'shape') {
       Object.assign(gesture.item, { x2: round(point[0]), y2: round(point[1]) });
       paintLive();
@@ -549,6 +571,7 @@ export function openEditor(root, docId, startPage) {
   }, { signal });
 
   function release(e, cancelled) {
+    sync.hold();
     if (e.pointerType === 'pen') penUntil = Date.now() + 300;
     if (!pointers.delete(e.pointerId) || !gesture) return;
     if (gesture.type === 'pinch') {
@@ -557,7 +580,12 @@ export function openEditor(root, docId, startPage) {
     }
     if (e.pointerId !== gesture.id) return;
     if (cancelled) { cancelGesture(); return; }
-    if (gesture.type === 'draw') commit([gesture.item]);
+    if (gesture.type === 'draw') {
+      const [x, y] = toPage(e);
+      const end = gesture.item.pts.at(-1);
+      if (dist(end[0], end[1], x, y) > 0) gesture.item.pts.push([round(x), round(y), end[2]]);
+      commit([gesture.item]);
+    }
     else if (gesture.type === 'shape') {
       const { x1, y1, x2, y2 } = gesture.item;
       if (dist(x1, y1, x2, y2) > 3) commit([gesture.item]);
