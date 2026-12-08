@@ -6,7 +6,7 @@ import { drawItem, drawStroke, drawTemplate, textHeight, FONT } from './render.j
 import { bounds, hits, densify, dist, inPolygon, outline, transform } from './geometry.js';
 import { createRecorder, createPlayer } from './audio.js';
 import { exportDoc, exportImage, pageCanvas } from './export.js';
-import { el, uid, toast, confirmDialog, choose, pickFile, debounce } from './util.js';
+import { el, uid, toast, confirmDialog, choose, pickFile, debounce, download } from './util.js';
 import { syncBadge } from './status.js';
 
 const TOOLS = [['pen', '펜'], ['hl', '형광펜'], ['eraser', '지우개'], ['lasso', '선택'], ['shape', '도형'], ['text', '글상자'], ['hand', '이동']];
@@ -45,6 +45,7 @@ export function openEditor(root, docId, startPage) {
   let frame = 0;
   let liveFrame = 0;
   let spaceDown = false;
+  const trace = [];
 
   const base = el('canvas', { class: 'layer' });
   const live = el('canvas', { class: 'layer' });
@@ -470,11 +471,20 @@ export function openEditor(root, docId, startPage) {
     } else {
       const hl = tool === 'hl';
       gesture = {
-        type: 'draw', id: e.pointerId,
+        type: 'draw', id: e.pointerId, log: [raw('down', e)],
         item: newItem({ type: 'stroke', tool: hl ? 'hl' : 'pen', color: hl ? prefs.hlColor : prefs.color, size: hl ? prefs.size * 6 : prefs.size, pts: [sample(e)] })
       };
     }
     draw();
+  }
+
+  const raw = (kind, e) => [kind, Math.round(e.timeStamp * 10) / 10, round(e.clientX), round(e.clientY), round(e.pressure)];
+
+  function keepTrace(end) {
+    if (gesture?.type !== 'draw') return;
+    const { item, log } = gesture;
+    trace.push({ end, type: item.tool, size: item.size, zoom: view.s, log, pts: item.pts });
+    if (trace.length > 40) trace.shift();
   }
 
   function sample(e) {
@@ -501,6 +511,7 @@ export function openEditor(root, docId, startPage) {
   };
 
   function cancelGesture() {
+    keepTrace('dropped');
     gesture = null;
     preview = null;
     draw();
@@ -558,6 +569,7 @@ export function openEditor(root, docId, startPage) {
       draw();
     } else if (gesture.type === 'draw') {
       const coalesced = e.getCoalescedEvents?.() ?? [];
+      gesture.log.push(raw('move', e), ...coalesced.map((c) => raw('part', c)));
       for (const each of coalesced.length ? coalesced : [e]) addPoint(sample(each));
       drawLive();
     } else if (gesture.type === 'shape') {
@@ -584,6 +596,8 @@ export function openEditor(root, docId, startPage) {
       const [x, y] = toPage(e);
       const end = gesture.item.pts.at(-1);
       if (dist(end[0], end[1], x, y) > 0) gesture.item.pts.push([round(x), round(y), end[2]]);
+      gesture.log.push(raw('up', e));
+      keepTrace('up');
       commit([gesture.item]);
     }
     else if (gesture.type === 'shape') {
@@ -780,9 +794,15 @@ export function openEditor(root, docId, startPage) {
   async function exportMenu() {
     const action = await choose('내보내기', [
       { label: '전체 PDF', value: 'pdf' },
-      { label: '현재 페이지 PNG', value: 'png' }
+      { label: '현재 페이지 PNG', value: 'png' },
+      { label: '필기 진단 파일', value: 'trace' }
     ]);
     if (!action) return;
+    if (action === 'trace') {
+      const data = { agent: navigator.userAgent, ratio: devicePixelRatio, strokes: trace };
+      download(new Blob([JSON.stringify(data)], { type: 'application/json' }), 'pen-trace.json');
+      return;
+    }
     toast('내보내는 중입니다');
     try {
       if (action === 'pdf') await exportDoc(docId);
