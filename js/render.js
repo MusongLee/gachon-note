@@ -59,9 +59,9 @@ function corners(pts, reach) {
   const cos = pts.map((_, i) => turn(pts, i, reach));
   const found = new Set();
   for (let i = 1; i < pts.length - 1; i++) {
-    if (cos[i] >= 0.25) continue;
+    if (cos[i] >= 0.5) continue;
     let best = i;
-    while (i + 1 < pts.length - 1 && cos[i + 1] < 0.25) {
+    while (i + 1 < pts.length - 1 && cos[i + 1] < 0.5) {
       i++;
       if (cos[i] < cos[best]) best = i;
     }
@@ -77,7 +77,14 @@ function refine(pts, width) {
     out = out.map((p, i) => (i === 0 || i === out.length - 1 || sharp.has(i) ? p
       : p.map((v, k) => (out[i - 1][k] + 2 * v + out[i + 1][k]) / 4)));
   }
-  const spacing = width * 0.35;
+  const limit = width * 0.08;
+  out = out.map((p, i) => {
+    const dx = p[0] - pts[i][0];
+    const dy = p[1] - pts[i][1];
+    const moved = Math.hypot(dx, dy);
+    return moved > limit ? [pts[i][0] + (dx * limit) / moved, pts[i][1] + (dy * limit) / moved, p[2]] : p;
+  });
+  const spacing = width * 0.2;
   const near = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < spacing;
   const kept = [[...out[0], true]];
   for (let i = 1; i < out.length; i++) {

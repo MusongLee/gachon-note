@@ -471,7 +471,7 @@ export function openEditor(root, docId, startPage) {
     } else {
       const hl = tool === 'hl';
       gesture = {
-        type: 'draw', id: e.pointerId, log: [raw('down', e)],
+        type: 'draw', id: e.pointerId, log: [raw('down', e)], seen: [e.timeStamp, e.clientX, e.clientY],
         item: newItem({ type: 'stroke', tool: hl ? 'hl' : 'pen', color: hl ? prefs.hlColor : prefs.color, size: hl ? prefs.size * 6 : prefs.size, pts: [sample(e)] })
       };
     }
@@ -490,6 +490,13 @@ export function openEditor(root, docId, startPage) {
   function sample(e) {
     const [x, y] = toPage(e);
     return [round(x), round(y), e.pointerType === 'pen' ? round(e.pressure) : 0.5];
+  }
+
+  function isNew({ timeStamp, clientX, clientY }) {
+    const [time, x, y] = gesture.seen;
+    if (timeStamp < time || (timeStamp === time && clientX === x && clientY === y)) return false;
+    gesture.seen = [timeStamp, clientX, clientY];
+    return true;
   }
 
   function addPoint(point) {
@@ -570,7 +577,7 @@ export function openEditor(root, docId, startPage) {
     } else if (gesture.type === 'draw') {
       const coalesced = e.getCoalescedEvents?.() ?? [];
       gesture.log.push(raw('move', e), ...coalesced.map((c) => raw('part', c)));
-      for (const each of coalesced.length ? coalesced : [e]) addPoint(sample(each));
+      for (const each of coalesced.length ? coalesced : [e]) if (isNew(each)) addPoint(sample(each));
       drawLive();
     } else if (gesture.type === 'shape') {
       Object.assign(gesture.item, { x2: round(point[0]), y2: round(point[1]) });
