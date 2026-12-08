@@ -8,6 +8,7 @@ import { createRecorder, createPlayer } from './audio.js';
 import { exportDoc, exportImage, pageCanvas } from './export.js';
 import { el, uid, toast, ask, confirmDialog, choose, pickFile, debounce, download, icon, dropdown } from './util.js';
 import { syncBadge } from './status.js';
+import * as pdftext from './pdftext.js';
 import { tabStrip, rememberPage } from './tabs.js';
 
 const TOOLS = [['pen', 'Pen'], ['hl', 'Highlighter'], ['eraser', 'Eraser'], ['shape', 'Shapes'], ['text', 'Text Box']];
@@ -53,6 +54,8 @@ export function openEditor(root, docId, startPage) {
   let jumping = false;
   let scrubbing = false;
   let focused = false;
+  let words = null;
+  let pressTimer = 0;
   let source = null;
   let gesture = null;
   let selection = new Set();
@@ -135,7 +138,99 @@ export function openEditor(root, docId, startPage) {
   const seekRange = el('input', { type: 'range', min: 0, step: 0.1, 'aria-label': 'Playback position' });
   const seekTime = el('span', {});
   const seekBar = el('div', { class: 'seek', hidden: true }, seekRange, seekTime);
-  stage.append(options, pop, seekBar, pageChip, jumper);
+  const handles = [0, 1].map((side) => el('div', { class: `grip ${side ? 'end' : 'start'}`, hidden: true }));
+  const copyBar = el('div', { class: 'copy-bar', hidden: true }, el('button', { onclick: copyWords }, 'Copy'));
+  stage.append(options, pop, seekBar, ...handles, copyBar, pageChip, jumper);
+  handles.forEach((handle, side) => {
+    handle.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+      const at = local(e);
+      const end = gripPoint(side);
+      words.drag = { id: e.pointerId, side, dx: end[0] - at.x, dy: end[1] - at.y };
+      draw();
+    });
+    handle.addEventListener('pointermove', (e) => {
+      if (words?.drag?.id !== e.pointerId) return;
+      const slot = slotOf(words.page);
+      const at = local(e);
+      const x = (at.x + words.drag.dx - view.x) / view.s - slot.x;
+      const y = (at.y + words.drag.dy - view.y) / view.s - slot.y;
+      const index = pdftext.charAt(words.chars, x, y);
+      if (words.drag.side) words.to = Math.max(words.from + 1, index + 1);
+      else words.from = Math.min(words.to - 1, index);
+      draw();
+    });
+    for (const type of ['pointerup', 'pointercancel']) {
+      handle.addEventListener(type, () => {
+        if (words) words.drag = null;
+        draw();
+      });
+    }
+  });
+
+  function gripPoint(side) {
+    const slot = slotOf(words.page);
+    const c = words.chars[side ? words.to - 1 : words.from];
+    return [view.x + (slot.x + (side ? c.x1 : c.x0)) * view.s, view.y + (slot.y + (c.y0 + c.y1) / 2) * view.s];
+  }
+
+  function clearWords() {
+    if (!words) return;
+    words = null;
+    draw();
+  }
+
+  function placeWords() {
+    const slot = words && slotOf(words.page);
+    if (!slot) words = null;
+    handles.forEach((handle) => { handle.hidden = !words; });
+    copyBar.hidden = !words || Boolean(words.drag);
+    if (!words) return;
+    const list = pdftext.rects(words.chars, words.from, words.to);
+    handles.forEach((handle, side) => {
+      const r = side ? list.at(-1) : list[0];
+      handle.style.left = `${view.x + (slot.x + (side ? r.x1 : r.x0)) * view.s}px`;
+      handle.style.top = `${view.y + (slot.y + r.y0) * view.s}px`;
+      handle.style.height = `${(r.y1 - r.y0) * view.s}px`;
+    });
+    if (copyBar.hidden) return;
+    const top = view.y + (slot.y + list[0].y0) * view.s;
+    const bottom = view.y + (slot.y + list.at(-1).y1) * view.s;
+    const middle = view.x + (slot.x + (list[0].x0 + list[0].x1) / 2) * view.s;
+    const half = copyBar.offsetWidth / 2;
+    copyBar.style.left = `${Math.max(8 + half, Math.min(stage.clientWidth - half - 8, middle))}px`;
+    const above = top - copyBar.offsetHeight - 14;
+    copyBar.style.top = `${Math.max(8, Math.min(stage.clientHeight - copyBar.offsetHeight - 8, above >= 8 ? above : bottom + 26))}px`;
+  }
+
+  async function selectWord(e) {
+    const held = gesture;
+    const point = toWorld(e);
+    const slot = slotAt(point);
+    if (!slot?.page.bg) return;
+    const chars = await pdftext.pageText(slot.page.bg.blob, slot.page.bg.n).catch(() => null);
+    if (!chars || signal.aborted || prefs.tool || (gesture && gesture !== held) || held.moved) return;
+    const range = pdftext.wordAt(chars, point[0] - slot.x, point[1] - slot.y, 8 / view.s);
+    if (!range) return;
+    if (gesture) gesture = { type: 'hold', id: held.id };
+    selection.clear();
+    words = { page: slot.page.id, chars, from: range[0], to: range[1] };
+    renderOptions();
+    draw();
+  }
+
+  async function copyWords() {
+    if (!words) return;
+    const text = pdftext.textOf(words.chars, words.from, words.to);
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('Copied');
+      clearWords();
+    } catch {
+      toast('Could not copy');
+    }
+  }
   seekRange.addEventListener('input', () => {
     scrubbing = true;
     seekTo(Number(seekRange.value));
@@ -500,6 +595,7 @@ export function openEditor(root, docId, startPage) {
       ctx.restore();
     }
     paintLive();
+    placeWords();
     placeSeek();
     markPicked();
   }
@@ -539,6 +635,13 @@ export function openEditor(root, docId, startPage) {
       ctx.arc(gesture.at[0], gesture.at[1], gesture.radius, 0, Math.PI * 2);
       ctx.stroke();
     }
+    const marked = words && slotOf(words.page);
+    if (marked) {
+      ctx.fillStyle = 'rgba(22, 104, 217, .28)';
+      for (const r of pdftext.rects(words.chars, words.from, words.to)) {
+        ctx.fillRect(marked.x + r.x0, marked.y + r.y0, r.x1 - r.x0, r.y1 - r.y0);
+      }
+    }
     const slot = selection.size && slotOf(selectionPage);
     if (!slot) return;
     const list = selected().flatMap((i) => preview?.get(i.id) ?? [i]);
@@ -568,8 +671,9 @@ export function openEditor(root, docId, startPage) {
     to.push(entry);
     selection.clear();
     store.put(entry[side].map((r) => structuredClone(r)));
-    const target = entry[side].find((r) => !r.del && r.page);
-    if (target && !visibleSlots().some((l) => l.page.id === target.page)) goTo(target.page);
+    const target = entry[side].find((r) => !r.del && (r.page || r.kind === 'page'));
+    const at = target && (target.page ?? target.id);
+    if (at && !visibleSlots().some((l) => l.page.id === at)) goTo(at);
     updateHistoryButtons();
     renderOptions();
   }
@@ -584,6 +688,7 @@ export function openEditor(root, docId, startPage) {
 
   function setTool(tool) {
     finishText();
+    words = null;
     if (prefs.tool === tool) prefs.tool = null;
     else {
       prefs.tool = tool;
@@ -736,7 +841,8 @@ export function openEditor(root, docId, startPage) {
 
   function tapSelect(point) {
     const slot = slotAt(point);
-    const had = selection.size;
+    const had = selection.size || words;
+    words = null;
     selection.clear();
     if (slot) {
       const x = point[0] - slot.x;
@@ -961,6 +1067,7 @@ export function openEditor(root, docId, startPage) {
   }
 
   function cancelGesture() {
+    clearTimeout(pressTimer);
     keepTrace('dropped');
     gesture = null;
     preview = null;
@@ -1006,7 +1113,11 @@ export function openEditor(root, docId, startPage) {
     const tool = eraserButton ? 'eraser' : prefs.tool;
     if (tool) {
       if ((touch && !prefs.finger) || !startTool(e, tool)) startPan(e, false);
-    } else if (!grabSelection(e)) startPan(e, !wasFlinging && !dismissed);
+    } else if (!grabSelection(e)) {
+      startPan(e, !wasFlinging && !dismissed);
+      clearTimeout(pressTimer);
+      if (!wasFlinging) pressTimer = setTimeout(() => selectWord(e), 450);
+    }
   }, { signal });
 
   live.addEventListener('pointermove', (e) => {
@@ -1031,6 +1142,7 @@ export function openEditor(root, docId, startPage) {
       const dy = at.y - gesture.y;
       Object.assign(gesture, { x: at.x, y: at.y });
       gesture.moved ||= dist(at.x, at.y, gesture.from.x, gesture.from.y) > 8;
+      if (gesture.moved) clearTimeout(pressTimer);
       gesture.trail.push([e.timeStamp, at.x, at.y]);
       if (gesture.trail.length > 8) gesture.trail.shift();
       if (gesture.moved || !gesture.tappable) scrollBy(dx, dy);
@@ -1052,6 +1164,7 @@ export function openEditor(root, docId, startPage) {
   }, { signal });
 
   function release(e, cancelled) {
+    clearTimeout(pressTimer);
     sync.hold();
     if (e.pointerType === 'pen') penUntil = Date.now() + 300;
     if (!pointers.delete(e.pointerId) || !gesture) return;
@@ -1118,6 +1231,7 @@ export function openEditor(root, docId, startPage) {
       e.preventDefault();
       (e.shiftKey ? redoButton : undoButton).click();
     } else if (mod && key === 'y') redoButton.click();
+    else if (mod && key === 'c' && words) copyWords();
     else if (mod && key === 'c' && selection.size) copySelection();
     else if (key === 'delete' || key === 'backspace') deleteSelection();
     else if (e.key === 'ArrowDown') scrollBy(0, -80);
@@ -1194,10 +1308,8 @@ export function openEditor(root, docId, startPage) {
   }
 
   async function addPage() {
-    const created = newPage(docId, orderAfter(page), {
-      template: page.bg ? 'lined' : page.template, color: page.color
-    });
-    await store.put([created]);
+    const created = newPage(docId, orderAfter(page), { w: page.w, h: page.h });
+    commit([created]);
     goTo(created.id);
   }
 
@@ -1208,7 +1320,7 @@ export function openEditor(root, docId, startPage) {
     if (pages.length === 1) toast('The last page cannot be deleted');
     else if (await confirmDialog(`Delete page ${at + 1}?`)) {
       const next = pages[at + 1] ?? pages[at - 1];
-      await store.remove([target.id, ...itemsOf(target.id).map((i) => i.id)]);
+      commit([target, ...itemsOf(target.id)].map((r) => ({ id: r.id, kind: r.kind, del: true })));
       goTo(next.id);
     }
   }
@@ -1231,18 +1343,18 @@ export function openEditor(root, docId, startPage) {
     const pages = pagesOf(docId);
     const at = pages.findIndex((p) => p.id === page.id);
     if (action === 'all') togglePanel('pages');
-    else if (['lined', 'grid', 'dots', 'cornell', 'blank'].includes(action)) await store.patch(page.id, { template: action });
-    else if (action === 'color') await store.patch(page.id, { color: page.color === '#ffffff' ? '#fdf6e3' : page.color === '#fdf6e3' ? '#1f2328' : '#ffffff' });
-    else if (action === 'bookmark') await store.patch(page.id, { bookmark: !page.bookmark });
+    else if (['lined', 'grid', 'dots', 'cornell', 'blank'].includes(action)) commit([{ ...page, template: action }]);
+    else if (action === 'color') commit([{ ...page, color: page.color === '#ffffff' ? '#fdf6e3' : page.color === '#fdf6e3' ? '#1f2328' : '#ffffff' }]);
+    else if (action === 'bookmark') commit([{ ...page, bookmark: !page.bookmark }]);
     else if (action === 'copy') {
       const copy = { ...page, id: uid(), order: orderAfter(page) };
-      await store.put([copy, ...itemsOf(page.id).map((i) => ({ ...i, id: uid(), page: copy.id }))]);
+      commit([copy, ...itemsOf(page.id).map((i) => ({ ...i, id: uid(), page: copy.id }))]);
       goTo(copy.id);
     } else if (action === 'up' || action === 'down') {
       const other = pages[at + (action === 'up' ? -1 : 1)];
       if (other) {
         const id = page.id;
-        await store.put([{ ...page, order: other.order }, { ...other, order: page.order }]);
+        commit([{ ...page, order: other.order }, { ...other, order: page.order }]);
         goTo(id);
       }
     } else if (action === 'pdf') {
@@ -1252,7 +1364,7 @@ export function openEditor(root, docId, startPage) {
         const next = pages[at + 1];
         const gap = next ? next.order - page.order : 1000;
         const added = await pdfPages(file, docId, page.order + gap / 10000, gap / 10000);
-        await store.put(added);
+        commit(added);
         goTo(added[0].id);
       } catch (error) {
         console.warn(error);

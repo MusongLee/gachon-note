@@ -10,14 +10,14 @@ export const itemsOf = (pageId) => store.all('item', (i) => i.page === pageId).s
 export const recordingsOf = (docId) => store.all('rec', (r) => r.doc === docId).sort((a, b) => a.start - b.start);
 
 export const newPage = (doc, order, extra = {}) => ({
-  id: uid(), kind: 'page', doc, order, ...A4, template: 'lined', color: '#ffffff', bg: null, ...extra
+  id: uid(), kind: 'page', doc, order, ...A4, template: 'blank', color: '#ffffff', bg: null, ...extra
 });
 
 export async function createDoc(type, title, folder = null) {
   const doc = { id: uid(), kind: 'doc', type, title, folder, fav: false, trashed: 0, createdAt: Date.now(), text: '' };
   const records = [doc];
   if (type === 'notebook') records.push(newPage(doc.id, 1));
-  if (type === 'whiteboard') records.push(newPage(doc.id, 1, { infinite: true, template: 'dots' }));
+  if (type === 'whiteboard') records.push(newPage(doc.id, 1, { infinite: true }));
   await store.put(records);
   return doc;
 }
