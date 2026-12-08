@@ -1,7 +1,7 @@
 import * as store from './store.js';
 import * as model from './model.js';
 import { exportDoc, pageCanvas } from './export.js';
-import { el, ask, confirmDialog, choose, pickFile, toast, debounce, uid } from './util.js';
+import { el, ask, confirmDialog, choose, pickFile, toast, debounce, uid, icon } from './util.js';
 import { syncBadge } from './status.js';
 
 const TYPES = { notebook: '노트북', whiteboard: '화이트보드', text: '텍스트 문서' };
@@ -120,7 +120,7 @@ export function openLibrary(root, user, onSignOut) {
     }, label);
     nav.replaceChildren(
       link('전체 문서', 'all'),
-      link('즐겨찾기', 'fav'),
+      link([icon('favorite'), '즐겨찾기'], 'fav'),
       link('휴지통', 'trash'),
       el('hr'),
       ...folders.map((f) => link(f.name, 'folder', f.id)),
@@ -157,7 +157,7 @@ export function openLibrary(root, user, onSignOut) {
       el('span', { class: 'muted' }, user.name),
       el('button', { onclick: onSignOut }, user.local ? '나가기' : '로그아웃')),
     el('div', { class: 'bar sub' },
-      el('button', { class: 'primary', onclick: () => create('notebook') }, '새 노트북'),
+      el('button', { onclick: () => create('notebook') }, icon('new'), '새 노트북'),
       el('button', { onclick: importFiles }, 'PDF 가져오기'),
       el('button', { onclick: () => create('whiteboard') }, '새 화이트보드'),
       el('button', { onclick: () => create('text') }, '새 텍스트 문서')),

@@ -1,5 +1,7 @@
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
 
+export const icon = (name) => el('img', { src: `icons/ui/${name}.png`, alt: '', class: 'icon', draggable: 'false' });
+
 export function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {

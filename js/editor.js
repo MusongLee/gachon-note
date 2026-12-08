@@ -6,21 +6,24 @@ import { drawItem, drawStroke, drawTemplate, textHeight, FONT } from './render.j
 import { bounds, hits, densify, dist, transform, cluster } from './geometry.js';
 import { createRecorder, createPlayer } from './audio.js';
 import { exportDoc, exportImage, pageCanvas } from './export.js';
-import { el, uid, toast, confirmDialog, choose, pickFile, debounce, download } from './util.js';
+import { el, uid, toast, confirmDialog, choose, pickFile, debounce, download, icon } from './util.js';
 import { syncBadge } from './status.js';
 
 const TOOLS = [['pen', '펜'], ['hl', '형광펜'], ['eraser', '지우개'], ['shape', '도형'], ['text', '글상자']];
 const COLORS = ['#111827', '#dc2626', '#2563eb', '#16a34a', '#9333ea', '#ea580c', '#facc15', '#ffffff'];
-const PEN_SIZE = 2;
 const PAGE_GAP = 18;
 const MARGIN = 12;
+const FIT_GAP = 28;
 const GROUP_GAP = 12;
 const prefs = {
   tool: 'pen',
   color: '#111827',
   hlColor: '#facc15',
   size: 2,
+  penSize: 2,
+  pressure: true,
   hlSize: 2,
+  hlAlpha: 0.5,
   eraserSize: 10,
   shape: 'line',
   eraser: 'object',
@@ -49,6 +52,7 @@ export function openEditor(root, docId, startPage) {
   let size = { w: 0, h: 0 };
   let momentum = 0;
   let buttonPointer = '';
+  let popOpen = false;
   let rendering = false;
   let renderTimer = 0;
   const backgrounds = new Map();
@@ -70,29 +74,34 @@ export function openEditor(root, docId, startPage) {
   const title = el('span', { class: 'doc-title' });
   const pageLabel = el('button', { class: 'page-label', onclick: () => togglePanel('pages') });
   const options = el('div', { class: 'options' });
+  const pop = el('div', { class: 'pop', hidden: true });
+  const dot = el('button', { class: 'dot', 'aria-label': '펜 설정', onclick: () => { popOpen = !popOpen; renderOptions(); } });
   const toolbar = el('div', { class: 'tools' }, TOOLS.map(([id, label]) =>
     el('button', {
       'data-tool': id,
+      'aria-label': label,
+      title: label,
       onpointerdown: (e) => { buttonPointer = e.pointerType; },
       onclick: () => setTool(id)
-    }, label)));
-  const recordButton = el('button', { onclick: toggleRecording }, '녹음');
-  const undoButton = el('button', { onclick: () => history(undoStack, redoStack, 'before') }, '실행취소');
-  const redoButton = el('button', { onclick: () => history(redoStack, undoStack, 'after') }, '다시실행');
+    }, icon(id))));
+  const iconButton = (name, label, onclick) => el('button', { class: 'iconic', 'aria-label': label, title: label, onclick }, icon(name));
+  const recordButton = iconButton('record', '녹음', toggleRecording);
+  const undoButton = iconButton('undo', '실행취소', () => history(undoStack, redoStack, 'before'));
+  const redoButton = iconButton('redo', '다시실행', () => history(redoStack, undoStack, 'after'));
   const isBoard = store.get(docId).type === 'whiteboard';
 
   root.replaceChildren(el('div', { class: 'editor' },
     el('header', { class: 'bar' },
-      el('button', { onclick: () => { location.hash = ''; } }, '보관함'),
+      iconButton('archive', '보관함', () => { location.hash = ''; }),
       title,
       syncBadge(signal),
       el('span', { class: 'spacer' }),
       undoButton, redoButton,
-      el('button', { onclick: addImage }, '사진'),
+      iconButton('photo', '사진', addImage),
       recordButton,
-      el('button', { onclick: () => togglePanel('recordings') }, '녹음목록'),
-      el('button', { onclick: exportMenu }, '내보내기')),
-    el('div', { class: 'bar sub' }, toolbar, options),
+      iconButton('recordings', '녹음목록', () => togglePanel('recordings')),
+      iconButton('share', '내보내기', exportMenu)),
+    el('div', { class: 'bar sub tool-bar' }, toolbar),
     el('div', { class: 'body' }, side, stage),
     el('footer', { class: 'bar' },
       isBoard ? null : [
@@ -101,10 +110,11 @@ export function openEditor(root, docId, startPage) {
         el('button', { onclick: pageMenu }, '페이지 설정')
       ],
       el('span', { class: 'spacer' }),
-      el('button', { onclick: () => zoomAt(stage.clientWidth / 2, stage.clientHeight / 2, 1 / 1.25) }, '축소'),
-      el('button', { onclick: () => zoomAt(stage.clientWidth / 2, stage.clientHeight / 2, 1.25) }, '확대'),
+      el('button', { onclick: () => zoomStep(1 / 1.25) }, '축소'),
+      el('button', { onclick: () => zoomStep(1.25) }, '확대'),
       el('button', { onclick: fit }, '맞춤'))
   ));
+  stage.append(options, pop);
 
   function items(pageId) {
     if (!index) {
@@ -249,9 +259,36 @@ export function openEditor(root, docId, startPage) {
       draw();
       return;
     }
-    view.s = (stage.clientWidth - MARGIN * 2) / content.w;
-    if (layout.length === 1) view.s = Math.min(view.s, (stage.clientHeight - MARGIN * 2) / content.h);
+    view.s = fitScale();
     goTo(page.id);
+  }
+
+  function fitScale() {
+    const width = (stage.clientWidth - FIT_GAP * 2) / content.w;
+    return layout.length === 1 ? Math.min(width, (stage.clientHeight - FIT_GAP * 2) / content.h) : width;
+  }
+
+  function snapToFit() {
+    if (isBoard || !layout.length) return;
+    const target = fitScale();
+    const from = view.s;
+    if (from < target * 0.85 || from > target * 1.18 || from === target) return;
+    stopMomentum();
+    const start = performance.now();
+    const tick = () => {
+      const k = Math.min(1, (performance.now() - start) / 180);
+      const next = k === 1 ? target : from + (target - from) * k * (2 - k);
+      zoomAt(stage.clientWidth / 2, stage.clientHeight / 2, next / view.s);
+      momentum = k < 1 ? requestAnimationFrame(tick) : 0;
+    };
+    momentum = requestAnimationFrame(tick);
+  }
+  const snapSoon = debounce(() => { if (!signal.aborted) snapToFit(); }, 220);
+
+  function zoomStep(factor) {
+    stopMomentum();
+    zoomAt(stage.clientWidth / 2, stage.clientHeight / 2, factor);
+    snapToFit();
   }
 
   function zoomAt(cx, cy, factor) {
@@ -354,6 +391,7 @@ export function openEditor(root, docId, startPage) {
   function paintLive() {
     cancelAnimationFrame(liveFrame);
     liveFrame = 0;
+    live.style.mixBlendMode = gesture?.type === 'draw' && gesture.item.tool === 'hl' && !gesture.item.dark ? 'multiply' : '';
     const ctx = prepare(live);
     ctx.lineWidth = 1.2 / view.s;
     ctx.strokeStyle = '#2563eb';
@@ -426,55 +464,77 @@ export function openEditor(root, docId, startPage) {
       prefs.finger = buttonPointer === 'touch';
     }
     buttonPointer = '';
+    popOpen = false;
     selection.clear();
     savePrefs();
     renderOptions();
     draw();
   }
 
-  function renderOptions() {
-    for (const button of toolbar.children) {
-      const on = button.dataset.tool === prefs.tool;
-      button.classList.toggle('on', on);
-      button.setAttribute('aria-pressed', String(on));
-    }
-    const { tool } = prefs;
-    const colorKey = tool === 'hl' ? 'hlColor' : 'color';
-    const parts = [];
-    const choosing = !tool && selection.size;
-    if (['pen', 'hl', 'shape', 'text'].includes(tool) || choosing) {
-      const apply = (color) => {
-        prefs[colorKey] = color;
-        savePrefs();
-        if (selection.size) commit(selected().filter((i) => i.type !== 'image').map((i) => ({ ...i, color })));
-        renderOptions();
-      };
-      parts.push(COLORS.map((color) => el('button', {
-        class: `swatch${prefs[colorKey] === color ? ' on' : ''}`,
+  function swatches(key) {
+    const apply = (color) => {
+      prefs[key] = color;
+      savePrefs();
+      if (selection.size) commit(selected().filter((i) => i.type !== 'image').map((i) => ({ ...i, color })));
+      renderOptions();
+    };
+    return [
+      ...COLORS.map((color) => el('button', {
+        class: `swatch${prefs[key] === color ? ' on' : ''}`,
         style: `background:${color}`,
         'aria-label': color,
         onclick: () => apply(color)
-      })));
-      parts.push(el('input', { type: 'color', value: prefs[colorKey], onchange: (e) => apply(e.target.value) }));
+      })),
+      el('input', { type: 'color', value: prefs[key], onchange: (e) => apply(e.target.value) })
+    ];
+  }
+
+  const slider = (label, key, min, max, step) => el('label', {}, label, el('input', {
+    type: 'range', min: String(min), max: String(max), step: String(step), value: String(prefs[key]), 'aria-label': label,
+    oninput: (e) => { prefs[key] = Number(e.target.value); savePrefs(); }
+  }));
+
+  const segments = (key, choices) => choices.map(([value, label]) => el('button', {
+    class: prefs[key] === value ? 'on' : '',
+    onclick: () => { prefs[key] = value; savePrefs(); renderOptions(); }
+  }, label));
+
+  function renderOptions() {
+    const { tool } = prefs;
+    for (const button of toolbar.querySelectorAll('[data-tool]')) {
+      const on = button.dataset.tool === tool;
+      button.classList.toggle('on', on);
+      button.setAttribute('aria-pressed', String(on));
     }
-    const slider = (label, key, min, max, step) => el('label', {}, label, el('input', {
-      type: 'range', min: String(min), max: String(max), step: String(step), value: String(prefs[key]), 'aria-label': label,
-      oninput: (e) => { prefs[key] = Number(e.target.value); savePrefs(); }
-    }));
-    if (tool === 'hl') parts.push(slider('굵기', 'hlSize', 0.5, 10, 0.5));
+    const inked = tool === 'pen' || tool === 'hl';
+    const colorKey = tool === 'hl' ? 'hlColor' : 'color';
+    if (inked) {
+      toolbar.querySelector(`[data-tool="${tool}"]`).after(dot);
+      dot.style.background = prefs[colorKey];
+    } else dot.remove();
+    pop.hidden = !(inked && popOpen);
+    if (!pop.hidden) {
+      pop.replaceChildren(
+        el('div', { class: 'row' }, swatches(colorKey)),
+        el('div', { class: 'row' }, tool === 'pen' ? slider('굵기', 'penSize', 0.5, 10, 0.5) : slider('굵기', 'hlSize', 0.5, 10, 0.5)),
+        tool === 'pen'
+          ? el('div', { class: 'row' }, el('span', {}, '펜압'), segments('pressure', [[false, '일정'], [true, '필압']]))
+          : el('div', { class: 'row' }, el('span', {}, '불투명도'), segments('hlAlpha', [[0.25, '25%'], [0.5, '50%'], [0.75, '75%'], [1, '100%']])));
+      const area = stage.getBoundingClientRect();
+      const anchor = dot.getBoundingClientRect();
+      const left = anchor.left + anchor.width / 2 - area.left - pop.offsetWidth / 2;
+      pop.style.left = `${Math.max(8, Math.min(area.width - pop.offsetWidth - 8, left))}px`;
+    }
+    const parts = [];
+    const choosing = !tool && selection.size;
+    if (tool === 'shape' || tool === 'text' || choosing) parts.push(swatches('color'));
     if (tool === 'shape' || tool === 'text') parts.push(slider('굵기', 'size', 0.5, 10, 0.5));
     if (tool === 'shape') {
       parts.push(el('select', { onchange: (e) => { prefs.shape = e.target.value; savePrefs(); } },
         [['line', '직선'], ['arrow', '화살표'], ['rect', '사각형'], ['ellipse', '타원']].map(([value, label]) =>
           el('option', { value, selected: prefs.shape === value }, label))));
     }
-    if (tool === 'eraser') {
-      parts.push([['object', '획 전체'], ['partial', '부분']].map(([value, label]) => el('button', {
-        class: prefs.eraser === value ? 'on' : '',
-        onclick: () => { prefs.eraser = value; savePrefs(); renderOptions(); }
-      }, label)));
-      parts.push(slider('크기', 'eraserSize', 3, 50, 1));
-    }
+    if (tool === 'eraser') parts.push(segments('eraser', [['object', '획 전체'], ['partial', '부분']]), slider('크기', 'eraserSize', 3, 50, 1));
     if (choosing) {
       parts.push(
         el('button', { onclick: copySelection }, '복사'),
@@ -483,6 +543,7 @@ export function openEditor(root, docId, startPage) {
     }
     if (!tool && clipboard.length) parts.push(el('button', { onclick: paste }, '붙여넣기'));
     options.replaceChildren(...parts.flat());
+    options.hidden = !options.childElementCount;
   }
 
   function select(list, pageId) {
@@ -654,7 +715,11 @@ export function openEditor(root, docId, startPage) {
       const hl = tool === 'hl';
       gesture = {
         type: 'draw', id: e.pointerId, slot, log: [raw('down', e)], seen: [e.timeStamp, e.clientX, e.clientY],
-        item: newItem({ type: 'stroke', tool: hl ? 'hl' : 'pen', color: hl ? prefs.hlColor : prefs.color, size: hl ? prefs.hlSize * 6 : PEN_SIZE, pts: [sample(e, slot)] }, slot.page.id)
+        item: newItem({
+          type: 'stroke', tool: hl ? 'hl' : 'pen', color: hl ? prefs.hlColor : prefs.color,
+          size: hl ? prefs.hlSize * 6 : prefs.penSize, pts: [sample(e, slot)],
+          ...(hl ? { alpha: prefs.hlAlpha, ...(slot.page.color === '#1f2328' && { dark: true }) } : !prefs.pressure && { flat: true })
+        }, slot.page.id)
       };
     }
     draw();
@@ -712,8 +777,8 @@ export function openEditor(root, docId, startPage) {
       const x = view.x;
       const y = view.y;
       scrollBy(vx * dt, vy * dt);
-      vx *= 0.995 ** dt;
-      vy *= 0.995 ** dt;
+      vx *= 0.9966 ** dt;
+      vy *= 0.9966 ** dt;
       momentum = Math.hypot(vx, vy) > 0.03 && (view.x !== x || view.y !== y) ? requestAnimationFrame(tick) : 0;
     };
     momentum = requestAnimationFrame(tick);
@@ -721,7 +786,7 @@ export function openEditor(root, docId, startPage) {
 
   function startPan(e, tappable) {
     const at = local(e);
-    gesture = { type: 'pan', id: e.pointerId, x: at.x, y: at.y, from: at, time: e.timeStamp, tappable, moved: false, trail: [[e.timeStamp, at.x, at.y]] };
+    gesture = { type: 'pan', id: e.pointerId, x: at.x, y: at.y, from: at, time: e.timeStamp, seen: [e.timeStamp, e.clientX, e.clientY], tappable, moved: false, trail: [[e.timeStamp, at.x, at.y]] };
   }
 
   function cancelGesture() {
@@ -740,13 +805,17 @@ export function openEditor(root, docId, startPage) {
     sync.hold();
     if (!layout.length) return;
     if (textEditor) { finishText(); return; }
-    const wasFlinging = stopMomentum();
     const touch = e.pointerType === 'touch';
+    if (touch && Date.now() < penUntil) return;
+    const wasFlinging = stopMomentum();
+    if (popOpen) {
+      popOpen = false;
+      renderOptions();
+    }
     if (e.pointerType === 'pen') {
       if (gesture && (gesture.type === 'pinch' || pointers.get(gesture.id)?.type === 'touch')) cancelGesture();
       penUntil = Infinity;
     }
-    if (touch && Date.now() < penUntil) return;
     pointers.set(e.pointerId, local(e));
     live.setPointerCapture(e.pointerId);
     if (touch && touchList().length === 2) {
@@ -783,6 +852,7 @@ export function openEditor(root, docId, startPage) {
     }
     if (e.pointerId !== gesture.id) return;
     if (gesture.type === 'pan') {
+      if (!isNew(e)) return;
       const at = local(e);
       const dx = at.x - gesture.x;
       const dy = at.y - gesture.y;
@@ -809,7 +879,10 @@ export function openEditor(root, docId, startPage) {
     if (e.pointerType === 'pen') penUntil = Date.now() + 300;
     if (!pointers.delete(e.pointerId) || !gesture) return;
     if (gesture.type === 'pinch') {
-      if (touchList().length < 2) gesture = null;
+      if (touchList().length < 2) {
+        gesture = null;
+        snapToFit();
+      }
       return;
     }
     if (e.pointerId !== gesture.id) return;
@@ -835,11 +908,11 @@ export function openEditor(root, docId, startPage) {
     else if (gesture.type === 'pan') {
       const { tappable, moved: dragged, time, trail } = gesture;
       if (tappable && !dragged && e.timeStamp - time < 450) tapSelect(toWorld(e));
-      else if (dragged && e.pointerType === 'touch') {
+      else if (dragged && e.pointerType !== 'mouse') {
         const end = trail.at(-1);
         const start = trail.find((p) => end[0] - p[0] < 100 && p !== end) ?? trail.at(-2);
         const dt = start ? end[0] - start[0] : 0;
-        if (dt > 0 && e.timeStamp - end[0] < 90) fling((end[1] - start[1]) / dt, (end[2] - start[2]) / dt);
+        if (dt > 0 && e.timeStamp - end[0] < 90) fling(((end[1] - start[1]) / dt) * 1.15, ((end[2] - start[2]) / dt) * 1.15);
       }
     }
     gesture = null;
@@ -853,8 +926,10 @@ export function openEditor(root, docId, startPage) {
     stopMomentum();
     finishText();
     const at = local(e);
-    if (e.ctrlKey || e.metaKey) zoomAt(at.x, at.y, Math.exp(-e.deltaY * 0.005));
-    else scrollBy(-e.deltaX, -e.deltaY);
+    if (e.ctrlKey || e.metaKey) {
+      zoomAt(at.x, at.y, Math.exp(-e.deltaY * 0.005));
+      snapSoon();
+    } else scrollBy(-e.deltaX, -e.deltaY);
   }, { passive: false, signal });
 
   addEventListener('keydown', (e) => {
@@ -1041,7 +1116,8 @@ export function openEditor(root, docId, startPage) {
     if (recorder) {
       const active = recorder;
       recorder = null;
-      recordButton.textContent = '녹음';
+      recordButton.replaceChildren(icon('record'));
+      recordButton.setAttribute('aria-label', '녹음');
       recordButton.classList.remove('recording');
       await active.stop();
       toast('녹음을 저장했습니다');
@@ -1056,6 +1132,7 @@ export function openEditor(root, docId, startPage) {
         recorder = created;
         recordButton.classList.add('recording');
         recordButton.textContent = '정지 0:00';
+        recordButton.removeAttribute('aria-label');
       }
     } catch (error) {
       console.warn(error);

@@ -1,4 +1,4 @@
-import { PDFDocument } from '../vendor/pdf-lib.esm.min.js';
+import { PDFDocument, BlendMode } from '../vendor/pdf-lib.esm.min.js';
 import * as store from './store.js';
 import * as pdf from './pdf.js';
 import { getBlob } from './sync.js';
@@ -54,12 +54,13 @@ export async function buildPdf(docId) {
         const [copy] = await out.copyPages(source, [page.bg.n - 1]);
         out.addPage(copy);
         const items = itemsOf(page.id);
-        if (items.length) {
-          await preload(items);
+        await preload(items);
+        const marker = (i) => i.type === 'stroke' && i.tool === 'hl' && i.alpha && !i.dark;
+        for (const [list, blend] of [[items.filter(marker), BlendMode.Multiply], [items.filter((i) => !marker(i)), BlendMode.Normal]]) {
+          if (!list.length) continue;
           const { canvas, ctx } = makeCanvas(page.w, page.h, 2.5);
-          for (const item of items) drawItem(ctx, item);
-          const box = copy.getCropBox();
-          copy.drawImage(await out.embedPng(await bytes(canvas)), box);
+          for (const item of list) drawItem(ctx, item);
+          copy.drawImage(await out.embedPng(await bytes(canvas)), { ...copy.getCropBox(), blendMode: blend });
         }
         continue;
       }

@@ -1,7 +1,8 @@
-const CACHE = 'gachon-note-v8';
+const CACHE = 'gachon-note-v9';
 const SHELL = [
   './', 'index.html', 'styles.css', 'config.js', 'manifest.webmanifest',
   ...['app', 'auth', 'audio', 'drive', 'editor', 'export', 'geometry', 'library', 'model', 'pdf', 'render', 'status', 'store', 'sync', 'textdoc', 'util'].map((n) => `js/${n}.js`),
+  ...['pen', 'hl', 'eraser', 'shape', 'text', 'undo', 'redo', 'photo', 'record', 'recordings', 'share', 'archive', 'favorite', 'new'].map((n) => `icons/ui/${n}.png`),
   'vendor/pdf.min.mjs', 'vendor/pdf.worker.min.mjs', 'vendor/pdf-lib.esm.min.js'
 ];
 

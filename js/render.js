@@ -130,10 +130,10 @@ function centerline(points, step) {
   return out;
 }
 
-function penRuns({ pts, size }) {
+function penRuns({ pts, size, flat }) {
   const width = size * 0.95;
   const step = width * 0.03;
-  const level = (p) => Math.round((width * (1 - 0.9 * (0.5 - p))) / step) * step;
+  const level = (p) => Math.round((width * (1 - 0.9 * (0.5 - (flat ? 0.5 : p)))) / step) * step;
   const line = centerline(refine(settle(pts, width), width), width * 0.25);
   if (line.length === 1) line.push([line[0][0] + 0.01, line[0][1], line[0][2]]);
   const runs = [];
@@ -168,7 +168,8 @@ export function drawStroke(ctx, item, changing = false) {
       ctx.stroke(run.path);
     }
   } else {
-    ctx.globalAlpha *= 0.35;
+    ctx.globalAlpha *= item.alpha ?? 0.35;
+    if (item.alpha) ctx.globalCompositeOperation = item.dark ? 'screen' : 'multiply';
     ctx.lineWidth = size;
     ctx.beginPath();
     if (pts.length === 1) {
