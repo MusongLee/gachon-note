@@ -1,0 +1,163 @@
+import { getBlob } from './sync.js';
+
+const images = new Map();
+
+export function loadImage(blobId) {
+  let entry = images.get(blobId);
+  if (!entry) {
+    entry = {};
+    entry.promise = getBlob(blobId).then(async (blob) => {
+      const img = new Image();
+      img.src = URL.createObjectURL(blob);
+      await img.decode();
+      entry.img = img;
+      return img;
+    });
+    entry.promise.catch(() => setTimeout(() => images.delete(blobId), 3000));
+    images.set(blobId, entry);
+  }
+  return entry;
+}
+
+export const FONT = '"Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif';
+
+export function wrapText(ctx, text, width) {
+  const lines = [];
+  for (const paragraph of text.split('\n')) {
+    let line = '';
+    for (const char of paragraph) {
+      if (line && ctx.measureText(line + char).width > width) {
+        lines.push(line);
+        line = char;
+      } else line += char;
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+
+const measurer = document.createElement('canvas').getContext('2d');
+export function textHeight(text, width, size) {
+  measurer.font = `${size}px ${FONT}`;
+  return wrapText(measurer, text, width).length * size * 1.35;
+}
+
+export function drawStroke(ctx, item) {
+  const { pts, size, color, tool } = item;
+  ctx.save();
+  ctx.strokeStyle = ctx.fillStyle = color;
+  ctx.lineCap = ctx.lineJoin = 'round';
+  if (pts.length === 1) {
+    if (tool === 'hl') ctx.globalAlpha *= 0.35;
+    ctx.beginPath();
+    ctx.arc(pts[0][0], pts[0][1], size / 2, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (tool === 'hl') {
+    ctx.globalAlpha *= 0.35;
+    ctx.lineWidth = size;
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (const [x, y] of pts.slice(1)) ctx.lineTo(x, y);
+    ctx.stroke();
+  } else {
+    let [px, py] = pts[0];
+    for (let i = 1; i < pts.length; i++) {
+      const [x, y, p] = pts[i];
+      const last = i === pts.length - 1;
+      const mx = last ? x : (x + pts[i + 1][0]) / 2;
+      const my = last ? y : (y + pts[i + 1][1]) / 2;
+      ctx.lineWidth = size * (0.4 + p * 1.2);
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.quadraticCurveTo(x, y, mx, my);
+      ctx.stroke();
+      px = mx;
+      py = my;
+    }
+  }
+  ctx.restore();
+}
+
+function drawShape(ctx, { shape, x1, y1, x2, y2, size, color }) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = size;
+  ctx.lineCap = ctx.lineJoin = 'round';
+  ctx.beginPath();
+  if (shape === 'rect') ctx.rect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
+  else if (shape === 'ellipse') ctx.ellipse((x1 + x2) / 2, (y1 + y2) / 2, Math.abs(x2 - x1) / 2, Math.abs(y2 - y1) / 2, 0, 0, Math.PI * 2);
+  else {
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    if (shape === 'arrow') {
+      const angle = Math.atan2(y2 - y1, x2 - x1);
+      const head = 8 + size * 3;
+      for (const side of [-0.45, 0.45]) {
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - head * Math.cos(angle + side), y2 - head * Math.sin(angle + side));
+      }
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function drawItem(ctx, item, onLoad) {
+  if (item.type === 'stroke') drawStroke(ctx, item);
+  else if (item.type === 'shape') drawShape(ctx, item);
+  else if (item.type === 'text') {
+    ctx.save();
+    ctx.fillStyle = item.color;
+    ctx.font = `${item.size}px ${FONT}`;
+    ctx.textBaseline = 'top';
+    wrapText(ctx, item.text, item.w).forEach((line, i) => ctx.fillText(line, item.x, item.y + i * item.size * 1.35));
+    ctx.restore();
+  } else if (item.type === 'image') {
+    const entry = loadImage(item.blob);
+    if (entry.img) ctx.drawImage(entry.img, item.x, item.y, item.w, item.h);
+    else {
+      ctx.save();
+      ctx.fillStyle = '#e5e7eb';
+      ctx.fillRect(item.x, item.y, item.w, item.h);
+      ctx.restore();
+      if (onLoad) entry.promise.then(onLoad, () => setTimeout(onLoad, 3500));
+    }
+  }
+}
+
+export function drawTemplate(ctx, page, area) {
+  const { template } = page;
+  const dark = page.color === '#1f2328';
+  ctx.save();
+  ctx.strokeStyle = ctx.fillStyle = dark ? '#444c56' : '#d3d9e2';
+  ctx.lineWidth = 0.8;
+  const gap = template === 'lined' || template === 'cornell' ? 26 : 22;
+  const startX = Math.floor(area.x / gap) * gap;
+  const startY = Math.floor(area.y / gap) * gap;
+  ctx.beginPath();
+  if (template === 'lined' || template === 'grid' || template === 'cornell') {
+    for (let y = Math.max(startY, page.infinite ? startY : gap * 2); y < area.y + area.h; y += gap) {
+      ctx.moveTo(area.x, y);
+      ctx.lineTo(area.x + area.w, y);
+    }
+  }
+  if (template === 'grid') {
+    for (let x = startX; x < area.x + area.w; x += gap) {
+      ctx.moveTo(x, area.y);
+      ctx.lineTo(x, area.y + area.h);
+    }
+  }
+  if (template === 'cornell') {
+    ctx.moveTo(page.w * 0.28, 0);
+    ctx.lineTo(page.w * 0.28, page.h * 0.82);
+    ctx.moveTo(0, page.h * 0.82);
+    ctx.lineTo(page.w, page.h * 0.82);
+  }
+  ctx.stroke();
+  if (template === 'dots' && area.w / gap < 250) {
+    for (let x = startX; x < area.x + area.w; x += gap) {
+      for (let y = startY; y < area.y + area.h; y += gap) ctx.fillRect(x - 1, y - 1, 2, 2);
+    }
+  }
+  ctx.restore();
+}

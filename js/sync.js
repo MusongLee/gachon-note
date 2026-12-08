@@ -1,0 +1,165 @@
+import * as store from './store.js';
+import * as drive from './drive.js';
+import { token, configured } from './auth.js';
+
+const OVERLAP = 120000;
+const CHUNK = 1500000;
+let timer;
+let running = false;
+let again = false;
+let active = false;
+let status = 'local';
+const statusListeners = new Set();
+
+export const getStatus = () => status;
+export function onStatus(fn) {
+  statusListeners.add(fn);
+  fn(status);
+  return () => statusListeners.delete(fn);
+}
+function setStatus(next) {
+  if (next === status) return;
+  status = next;
+  statusListeners.forEach((fn) => fn(status));
+}
+
+export function start() {
+  if (!configured()) return;
+  active = true;
+  drive.resetFolder();
+  schedule(0);
+}
+export function stop() {
+  active = false;
+  clearTimeout(timer);
+  setStatus('local');
+}
+export const poke = () => schedule(400);
+
+function schedule(ms) {
+  if (!active) return;
+  if (running) { again = true; return; }
+  clearTimeout(timer);
+  timer = setTimeout(tick, ms);
+}
+
+store.onChange((_, remote) => { if (!remote) poke(); });
+addEventListener('online', () => schedule(0));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(0); });
+
+async function tick() {
+  running = true;
+  again = false;
+  let delay = 2500;
+  try {
+    if (!navigator.onLine) setStatus('offline');
+    else if (!token()) setStatus('expired');
+    else {
+      await pushBlobs();
+      await pushRecords();
+      await pull();
+      await purge();
+      setStatus((await store.pending()).length ? 'syncing' : 'synced');
+    }
+  } catch (error) {
+    console.warn(error);
+    setStatus(error instanceof drive.AuthError ? 'expired' : 'error');
+    delay = 8000;
+  }
+  running = false;
+  schedule(again ? 400 : document.hidden ? 20000 : delay);
+}
+
+async function pushBlobs() {
+  for (const entry of await store.blobEntries()) {
+    if (entry.uploaded) continue;
+    setStatus('syncing');
+    const name = `gnblob-${entry.id}`;
+    if (!(await drive.list(`name = '${name}'`)).length) await drive.upload(name, entry.blob);
+    await store.addBlob(entry.blob, entry.id, true);
+  }
+}
+
+function chunks(records) {
+  const out = [[]];
+  let size = 0;
+  for (const r of records) {
+    const length = JSON.stringify(r).length;
+    if (size + length > CHUNK && out.at(-1).length) { out.push([]); size = 0; }
+    out.at(-1).push(r);
+    size += length;
+  }
+  return out.filter((c) => c.length);
+}
+
+const opName = () => `gnop-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`;
+const opBlob = (records) => new Blob([JSON.stringify(records)], { type: 'application/json' });
+
+async function pushRecords() {
+  for (const part of chunks(await store.pending())) {
+    setStatus('syncing');
+    const id = await drive.upload(opName(), opBlob(part));
+    const seen = (await store.getMeta('seen')) ?? {};
+    seen[id] = Date.now();
+    await store.setMeta('seen', seen);
+    await store.clearPending(part);
+  }
+}
+
+async function pull() {
+  const cursor = (await store.getMeta('cursor')) ?? 0;
+  const seen = (await store.getMeta('seen')) ?? {};
+  let q = "name contains 'gnop-'";
+  if (cursor) q += ` and createdTime > '${new Date(cursor - OVERLAP).toISOString()}'`;
+  const files = await drive.list(q);
+  const fresh = files.filter((f) => !seen[f.id]);
+  for (let i = 0; i < fresh.length; i += 6) {
+    const batch = fresh.slice(i, i + 6);
+    const parts = await Promise.all(batch.map((f) => drive.content(f.id).then((r) => r.json())));
+    for (const part of parts) await store.merge(part);
+  }
+  if (!files.length) return;
+  const newest = Math.max(cursor, ...files.map((f) => Date.parse(f.createdTime)));
+  for (const f of fresh) seen[f.id] = Date.parse(f.createdTime);
+  for (const [id, time] of Object.entries(seen)) if (time < newest - OVERLAP * 2) delete seen[id];
+  await store.setMeta('seen', seen);
+  await store.setMeta('cursor', newest);
+  if (!cursor && files.length > 200) await compact(files);
+}
+
+async function compact(files) {
+  for (const part of chunks(store.everything())) await drive.upload(opName(), opBlob(part));
+  for (const f of files) await drive.trash(f.id);
+}
+
+export async function queuePurge(blobIds) {
+  const queue = (await store.getMeta('purge')) ?? [];
+  await store.setMeta('purge', [...queue, ...blobIds]);
+  poke();
+}
+
+async function purge() {
+  const queue = (await store.getMeta('purge')) ?? [];
+  if (!queue.length) return;
+  for (const id of queue) {
+    for (const f of await drive.list(`name = 'gnblob-${id}'`)) await drive.trash(f.id);
+  }
+  await store.setMeta('purge', []);
+}
+
+const inflight = new Map();
+export function getBlob(id) {
+  if (!inflight.has(id)) {
+    inflight.set(id, (async () => {
+      const local = await store.localBlob(id);
+      if (local) return local.blob;
+      if (!active) throw new Error('파일이 이 기기에 없습니다');
+      const [file] = await drive.list(`name = 'gnblob-${id}'`);
+      if (!file) throw new Error('파일이 아직 업로드되지 않았습니다');
+      const blob = await drive.content(file.id).then((r) => r.blob());
+      await store.addBlob(blob, id, true);
+      return blob;
+    })().finally(() => inflight.delete(id)));
+  }
+  return inflight.get(id);
+}
