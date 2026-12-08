@@ -4,9 +4,9 @@ import { exportDoc, pageCanvas } from './export.js';
 import { el, ask, confirmDialog, choose, pickFile, toast, debounce, uid, icon } from './util.js';
 import { syncBadge } from './status.js';
 
-const TYPES = { notebook: 'PDF', whiteboard: '화이트보드', text: '텍스트 문서' };
-const SORTS = { created: '만든 날짜순', name: '이름순', opened: '최근에 연 순' };
-const TITLES = { all: '전체 문서', recent: '최근 항목', fav: '즐겨찾기', trash: '휴지통' };
+const TYPES = { notebook: 'PDF', whiteboard: 'Whiteboard', text: 'Text' };
+const SORTS = { created: 'Date Created', name: 'Name', opened: 'Last Opened' };
+const TITLES = { all: 'My Files', recent: 'Recent Files', fav: 'Favorites', trash: 'Trash' };
 const state = { section: 'all', folder: null, query: '' };
 const expanded = new Set();
 
@@ -19,66 +19,66 @@ export function openLibrary(root, user, onSignOut) {
   const nav = el('nav', { class: 'side' });
   const heading = el('h2');
   const search = el('input', {
-    type: 'search', placeholder: '제목, 글상자, PDF 본문 검색', value: state.query,
+    type: 'search', placeholder: 'Search titles, text boxes and PDF text', value: state.query,
     oninput: (e) => { state.query = e.target.value; render(); }
   });
 
   const open = (id) => { location.hash = `doc/${id}`; };
 
   async function create(type) {
-    const title = await ask(`새 ${TYPES[type]} 이름`, `새 ${TYPES[type]}`);
+    const title = await ask(`New ${TYPES[type]}`, `New ${TYPES[type]}`);
     if (title) open((await model.createDoc(type, title, state.folder)).id);
   }
 
   async function importFiles() {
     for (const file of await pickFile('application/pdf', true)) {
-      toast(`${file.name} 가져오는 중`);
+      toast(`Importing ${file.name}`);
       try {
         await model.importPdf(file, state.folder);
       } catch (error) {
         console.warn(error);
-        toast(`${file.name}: 열 수 없는 PDF입니다`);
+        toast(`${file.name} could not be opened`);
       }
     }
   }
 
   async function newFolder() {
-    const name = await ask('새 폴더 이름');
+    const name = await ask('New folder');
     if (name) await store.put([{ id: uid(), kind: 'folder', name }]);
   }
 
   async function docMenu(doc) {
     if (doc.trashed) {
-      const action = await choose(doc.title, [{ label: '복원', value: 'restore' }, { label: '영구 삭제', value: 'destroy' }]);
+      const action = await choose(doc.title, [{ label: 'Restore', value: 'restore' }, { label: 'Delete permanently', value: 'destroy' }]);
       if (action === 'restore') await store.patch(doc.id, { trashed: 0 });
-      if (action === 'destroy' && await confirmDialog(`"${doc.title}"을 영구 삭제할까요? 되돌릴 수 없습니다`)) await model.destroyDoc(doc.id);
+      if (action === 'destroy' && await confirmDialog(`Permanently delete "${doc.title}"? This cannot be undone`)) await model.destroyDoc(doc.id);
       return;
     }
     const action = await choose(doc.title, [
-      { label: '이름 변경', value: 'rename' },
-      { label: doc.fav ? '즐겨찾기 해제' : '즐겨찾기', value: 'fav' },
-      { label: '폴더 이동', value: 'move' },
-      { label: '복제', value: 'copy' },
-      { label: 'PDF 내보내기', value: 'export' },
-      { label: '휴지통으로', value: 'trash' }
+      { label: 'Rename', value: 'rename' },
+      { label: doc.fav ? 'Remove from Favorites' : 'Add to Favorites', value: 'fav' },
+      { label: 'Move to folder', value: 'move' },
+      { label: 'Duplicate', value: 'copy' },
+      { label: 'Export as PDF', value: 'export' },
+      { label: 'Move to Trash', value: 'trash' }
     ]);
     if (action === 'rename') {
-      const title = await ask('이름 변경', doc.title);
+      const title = await ask('Rename', doc.title);
       if (title) await store.patch(doc.id, { title });
     } else if (action === 'fav') await store.patch(doc.id, { fav: !doc.fav });
     else if (action === 'move') {
-      const folder = await choose('이동할 폴더', [
-        { label: '폴더 없음', value: 'none' },
+      const folder = await choose('Move to folder', [
+        { label: 'No folder', value: 'none' },
         ...store.all('folder').map((f) => ({ label: f.name, value: f.id }))
       ]);
       if (folder) await store.patch(doc.id, { folder: folder === 'none' ? null : folder });
     } else if (action === 'copy') await model.duplicateDoc(doc.id);
-    else if (action === 'export') await exportDoc(doc.id).catch(() => toast('내보내지 못했습니다'));
+    else if (action === 'export') await exportDoc(doc.id).catch(() => toast('Export failed'));
     else if (action === 'trash') await store.patch(doc.id, { trashed: Date.now() });
   }
 
   async function sortMenu() {
-    const sort = await choose('정렬', Object.entries(SORTS).map(([value, label]) => ({ value, label })));
+    const sort = await choose('Sort by', Object.entries(SORTS).map(([value, label]) => ({ value, label })));
     if (!sort) return;
     localStorage.setItem('gn.sort', sort);
     render();
@@ -86,11 +86,11 @@ export function openLibrary(root, user, onSignOut) {
 
   async function folderMenu() {
     const folder = store.get(state.folder);
-    const action = await choose(folder.name, [{ label: '이름 변경', value: 'rename' }, { label: '폴더 삭제', value: 'delete' }]);
+    const action = await choose(folder.name, [{ label: 'Rename', value: 'rename' }, { label: 'Delete folder', value: 'delete' }]);
     if (action === 'rename') {
-      const name = await ask('폴더 이름', folder.name);
+      const name = await ask('Folder name', folder.name);
       if (name) await store.patch(folder.id, { name });
-    } else if (action === 'delete' && await confirmDialog('폴더를 삭제할까요? 안의 문서는 남습니다')) {
+    } else if (action === 'delete' && await confirmDialog('Delete this folder? Its documents are kept')) {
       await store.put(store.all('doc', (d) => d.folder === folder.id).map((d) => ({ ...d, folder: null })));
       state.section = 'all';
       state.folder = null;
@@ -134,7 +134,7 @@ export function openLibrary(root, user, onSignOut) {
     const folderRow = (f) => {
       const inside = store.all('doc', (d) => d.folder === f.id && !d.trashed).sort((a, b) => a.title.localeCompare(b.title, 'ko'));
       const shown = inside.length > 0 && expanded.has(f.id);
-      const label = shown ? '접기' : '펼치기';
+      const label = shown ? 'Collapse' : 'Expand';
       return el('div', { class: 'folder' },
         el('div', { class: 'folder-row' },
           link(inside.length ? 'folder-docs' : 'folder', f.name, 'folder', f.id),
@@ -154,8 +154,8 @@ export function openLibrary(root, user, onSignOut) {
       link('trash', TITLES.trash, 'trash'),
       el('hr'),
       el('div', { class: 'side-head' },
-        el('span', {}, '폴더'),
-        el('button', { class: 'chevron', 'aria-label': '새 폴더', title: '새 폴더', onclick: newFolder }, icon('add'))),
+        el('span', {}, 'Folders'),
+        el('button', { class: 'chevron', 'aria-label': 'New folder', title: 'New folder', onclick: newFolder }, icon('add'))),
       ...folders.map(folderRow));
 
     const query = state.query.trim().toLowerCase();
@@ -179,16 +179,16 @@ export function openLibrary(root, user, onSignOut) {
 
     const folder = state.folder && store.get(state.folder);
     heading.replaceChildren(
-      query ? '검색 결과' : folder ? folder.name : TITLES[state.section] ?? TITLES.all,
-      folder && !query ? el('button', { onclick: folderMenu }, '폴더 관리') : '',
+      query ? 'Search results' : folder ? folder.name : TITLES[state.section] ?? TITLES.all,
+      folder && !query ? el('button', { onclick: folderMenu }, 'Folder options') : '',
       el('span', { class: 'spacer' }),
       recent ? '' : el('button', { class: 'labelled sort', onclick: sortMenu }, icon('sort'), SORTS[sort]));
 
     grid.replaceChildren(...(docs.length ? docs.map((doc) => el('article', { class: 'card' },
       el('button', { class: 'open', onclick: () => (doc.trashed ? docMenu(doc) : open(doc.id)) }, cover(doc), el('strong', {}, doc.title)),
       el('div', { class: 'meta' },
-        el('span', {}, `${TYPES[doc.type]}${doc.fav ? ' · 즐겨찾기' : ''}`),
-        el('button', { onclick: () => docMenu(doc) }, '더보기')))) : [el('p', { class: 'muted' }, '문서가 없습니다')]));
+        el('span', {}, `${TYPES[doc.type]}${doc.fav ? ' · Favorite' : ''}`),
+        el('button', { class: 'bare', 'aria-label': 'More', title: 'More', onclick: () => docMenu(doc) }, icon('more'))))) : [el('p', { class: 'muted' }, 'No documents')]));
   }
 
   root.replaceChildren(el('div', { class: 'library' },
@@ -198,11 +198,11 @@ export function openLibrary(root, user, onSignOut) {
       syncBadge(abort.signal),
       el('span', { class: 'spacer' }),
       el('span', { class: 'muted' }, user.name),
-      el('button', { onclick: onSignOut }, user.local ? '나가기' : '로그아웃')),
+      el('button', { onclick: onSignOut }, user.local ? 'Exit' : 'Sign out')),
     el('div', { class: 'bar sub' },
-      el('button', { onclick: () => create('notebook') }, icon('new'), '새 PDF'),
-      el('button', { onclick: importFiles }, icon('import'), 'PDF 가져오기'),
-      el('button', { onclick: () => create('whiteboard') }, icon('add'), '새 화이트보드')),
+      el('button', { onclick: () => create('notebook') }, icon('new'), 'New PDF'),
+      el('button', { onclick: importFiles }, icon('import'), 'Import PDF'),
+      el('button', { onclick: () => create('whiteboard') }, icon('add'), 'New Whiteboard')),
     el('div', { class: 'body' }, nav, el('main', {}, heading, grid))));
 
   const refresh = debounce(() => { if (!abort.signal.aborted) render(); }, 150);

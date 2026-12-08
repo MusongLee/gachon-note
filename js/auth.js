@@ -20,7 +20,7 @@ export function loadGoogle() {
     const s = document.createElement('script');
     s.src = 'https://accounts.google.com/gsi/client';
     s.onload = resolve;
-    s.onerror = () => { scriptPromise = null; reject(new Error('구글 로그인 스크립트를 불러오지 못했습니다')); };
+    s.onerror = () => { scriptPromise = null; reject(new Error('Could not load Google sign-in')); };
     document.head.append(s);
   });
   return scriptPromise;
@@ -36,7 +36,7 @@ export async function signIn() {
       hd: config.domain,
       login_hint: known?.email,
       callback: (r) => (r.error ? reject(new Error(r.error)) : resolve(r)),
-      error_callback: (e) => reject(new Error(e.type || '로그인 창이 닫혔습니다'))
+      error_callback: (e) => reject(new Error(e.type || 'The sign-in window was closed'))
     }).requestAccessToken({ prompt: known ? '' : 'select_account' });
   });
   const info = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
@@ -44,10 +44,10 @@ export async function signIn() {
   }).then((r) => r.json());
   if (info.hd !== config.domain || !info.email?.endsWith(`@${config.domain}`) || !info.email_verified) {
     google.accounts.oauth2.revoke(response.access_token, () => {});
-    throw new Error(`@${config.domain} 계정만 사용할 수 있습니다`);
+    throw new Error(`Only @${config.domain} accounts can be used`);
   }
-  if (known && known.email !== info.email) throw new Error('다른 계정입니다. 로그아웃한 뒤 다시 로그인하세요');
-  if (!response.scope.includes('drive.file')) throw new Error('드라이브 권한을 체크해야 동기화할 수 있습니다');
+  if (known && known.email !== info.email) throw new Error('That is a different account. Sign out first, then sign in again');
+  if (!response.scope.includes('drive.file')) throw new Error('Allow Drive access to enable sync');
   localStorage.setItem(TOKEN, JSON.stringify({
     value: response.access_token,
     expires: Date.now() + response.expires_in * 1000

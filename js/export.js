@@ -19,10 +19,11 @@ function makeCanvas(w, h, scale) {
   return { canvas, ctx, s };
 }
 
+const printable = (pageId) => itemsOf(pageId).filter((i) => i.type !== 'audio');
 const preload = (items) => Promise.all(items.filter((i) => i.type === 'image').map((i) => loadImage(i.blob).promise));
 
 export async function pageCanvas(page, scale = 2) {
-  const items = itemsOf(page.id);
+  const items = printable(page.id);
   await preload(items);
   let area = { x: 0, y: 0, w: page.w, h: page.h };
   if (page.infinite && items.length) {
@@ -53,7 +54,7 @@ export async function buildPdf(docId) {
       if (original && original.getRotation().angle % 360 === 0) {
         const [copy] = await out.copyPages(source, [page.bg.n - 1]);
         out.addPage(copy);
-        const items = itemsOf(page.id);
+        const items = printable(page.id);
         if (items.length) {
           await preload(items);
           const { canvas, ctx } = makeCanvas(page.w, page.h, 2.5);

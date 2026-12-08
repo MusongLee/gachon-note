@@ -48,17 +48,28 @@ export function createPlayer(onTick) {
   audio.addEventListener('timeupdate', report);
   audio.addEventListener('pause', report);
   audio.addEventListener('play', report);
+  audio.addEventListener('seeked', report);
+  async function load(rec) {
+    if (current?.id === rec.id) return;
+    const blob = await getBlob(rec.blob);
+    URL.revokeObjectURL(audio.src);
+    audio.src = URL.createObjectURL(blob);
+    current = rec;
+  }
   return {
     audio,
     get current() { return current; },
     async play(rec) {
-      if (current?.id !== rec.id) {
-        const blob = await getBlob(rec.blob);
-        URL.revokeObjectURL(audio.src);
-        audio.src = URL.createObjectURL(blob);
-        current = rec;
-      }
+      await load(rec);
       await audio.play();
+    },
+    async seek(rec, seconds) {
+      const playing = !audio.paused;
+      await load(rec);
+      const apply = () => { audio.currentTime = seconds; };
+      if (audio.readyState) apply();
+      else audio.addEventListener('loadedmetadata', apply, { once: true });
+      if (playing && audio.paused) await audio.play();
     },
     stop() {
       audio.pause();

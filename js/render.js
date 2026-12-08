@@ -207,8 +207,18 @@ function drawShape(ctx, { shape, x1, y1, x2, y2, size, color }) {
   ctx.restore();
 }
 
-export function drawItem(ctx, item, onLoad) {
-  if (item.type === 'stroke') drawStroke(ctx, item);
+const icons = new Map();
+function drawAudio(ctx, item, onLoad, playing) {
+  const name = playing ? 'pause-box' : 'play-box';
+  if (!icons.has(name)) icons.set(name, Object.assign(new Image(), { src: `icons/ui/${name}.png` }));
+  const img = icons.get(name);
+  if (img.complete && img.naturalWidth) ctx.drawImage(img, item.x, item.y, item.w, item.h);
+  else if (onLoad) img.addEventListener('load', onLoad, { once: true });
+}
+
+export function drawItem(ctx, item, onLoad, playing) {
+  if (item.type === 'audio') drawAudio(ctx, item, onLoad, playing);
+  else if (item.type === 'stroke') drawStroke(ctx, item);
   else if (item.type === 'shape') drawShape(ctx, item);
   else if (item.type === 'text') {
     ctx.save();

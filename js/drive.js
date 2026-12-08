@@ -8,11 +8,11 @@ export class AuthError extends Error {}
 
 async function call(url, options = {}) {
   const t = token();
-  if (!t) throw new AuthError('로그인이 만료되었습니다');
+  if (!t) throw new AuthError('Your sign-in has expired');
   const res = await fetch(url, { ...options, headers: { ...options.headers, Authorization: `Bearer ${t}` } });
   if (res.status === 401) {
     dropToken();
-    throw new AuthError('로그인이 만료되었습니다');
+    throw new AuthError('Your sign-in has expired');
   }
   if (!res.ok) throw new Error(`Drive ${res.status}`);
   return res;

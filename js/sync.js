@@ -166,9 +166,9 @@ export function getBlob(id) {
     inflight.set(id, (async () => {
       const local = await store.localBlob(id);
       if (local) return local.blob;
-      if (!active) throw new Error('파일이 이 기기에 없습니다');
+      if (!active) throw new Error('The file is not on this device');
       const [file] = await drive.list(`name = 'gnblob-${id}'`);
-      if (!file) throw new Error('파일이 아직 업로드되지 않았습니다');
+      if (!file) throw new Error('The file has not been uploaded yet');
       const blob = await drive.content(file.id).then((r) => r.blob());
       await store.addBlob(blob, id, true);
       return blob;

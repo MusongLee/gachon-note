@@ -55,19 +55,19 @@ export function ask(title, value = '') {
     if (e.key === 'Enter' && !e.isComposing) input.closest('dialog').querySelector('.primary').click();
   });
   return openDialog(title, input, [
-    { label: '취소', value: () => null },
-    { label: '확인', class: 'primary', value: () => input.value.trim() || null }
+    { label: 'Cancel', value: () => null },
+    { label: 'OK', class: 'primary', value: () => input.value.trim() || null }
   ]);
 }
 
-export const confirmDialog = (title, okLabel = '삭제') => openDialog(title, null, [
-  { label: '취소', value: () => false },
+export const confirmDialog = (title, okLabel = 'Delete') => openDialog(title, null, [
+  { label: 'Cancel', value: () => false },
   { label: okLabel, class: 'primary', value: () => true }
 ]);
 
 export const choose = (title, options) => openDialog(title, null, [
   ...options.map((o) => ({ label: o.label, value: () => o.value })),
-  { label: '취소', value: () => null }
+  { label: 'Cancel', value: () => null }
 ]);
 
 export function download(blob, name) {

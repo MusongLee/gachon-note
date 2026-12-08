@@ -50,11 +50,18 @@ export async function importPdf(file, folder = null) {
 export async function duplicateDoc(docId) {
   const source = store.get(docId);
   const id = uid();
-  const records = [{ ...source, id, title: `${source.title} 사본`, createdAt: Date.now() }];
+  const records = [{ ...source, id, title: `${source.title} copy`, createdAt: Date.now() }];
+  const recordings = new Map();
+  for (const rec of recordingsOf(docId)) {
+    recordings.set(rec.id, uid());
+    records.push({ ...rec, id: recordings.get(rec.id), doc: id });
+  }
   for (const page of pagesOf(docId)) {
     const pageId = uid();
     records.push({ ...page, id: pageId, doc: id });
-    for (const item of itemsOf(page.id)) records.push({ ...item, id: uid(), doc: id, page: pageId });
+    for (const item of itemsOf(page.id)) {
+      records.push({ ...item, id: uid(), doc: id, page: pageId, ...(item.rec && { rec: recordings.get(item.rec) ?? item.rec }) });
+    }
   }
   await store.put(records);
 }

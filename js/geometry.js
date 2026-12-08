@@ -66,7 +66,7 @@ export function bounds(items) {
 }
 
 export function hits(item, x, y, radius) {
-  if (item.type === 'image' || item.type === 'text') {
+  if (item.type === 'image' || item.type === 'text' || item.type === 'audio') {
     return x >= item.x - radius && x <= item.x + item.w + radius && y >= item.y - radius && y <= item.y + item.h + radius;
   }
   const points = outline(item);

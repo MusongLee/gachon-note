@@ -2,12 +2,14 @@ import * as store from './store.js';
 import { exportDoc } from './export.js';
 import { el, debounce, toast, download, icon } from './util.js';
 import { syncBadge } from './status.js';
+import { tabStrip } from './tabs.js';
 
 export function openTextDoc(root, docId) {
   const abort = new AbortController();
   let dirty = false;
   const title = el('span', { class: 'doc-title' }, store.get(docId).title);
-  const area = el('textarea', { class: 'textdoc', placeholder: '내용을 입력하세요' });
+  const area = el('textarea', { class: 'textdoc', placeholder: 'Start typing' });
+  const tabs = tabStrip(docId);
   area.value = store.get(docId).text;
 
   const flush = () => {
@@ -21,18 +23,20 @@ export function openTextDoc(root, docId) {
 
   root.replaceChildren(el('div', { class: 'editor' },
     el('header', { class: 'bar' },
-      el('button', { class: 'iconic', 'aria-label': '보관함', title: '보관함', onclick: () => { location.hash = ''; } }, icon('back')),
+      el('button', { class: 'bare', 'aria-label': 'My Files', title: 'My Files', onclick: () => { location.hash = ''; } }, icon('back')),
       title,
       syncBadge(abort.signal),
       el('span', { class: 'spacer' }),
       el('button', { onclick: () => { flush(); download(new Blob([area.value], { type: 'text/plain' }), `${title.textContent}.txt`); } }, 'TXT'),
-      el('button', { onclick: () => { flush(); exportDoc(docId).catch(() => toast('내보내지 못했습니다')); } }, 'PDF')),
+      el('button', { onclick: () => { flush(); exportDoc(docId).catch(() => toast('Export failed')); } }, 'PDF')),
+    tabs.node,
     area));
 
   const unsubscribe = store.onChange((_, remote) => {
     const doc = store.get(docId);
     if (!doc || doc.trashed) { location.hash = ''; return; }
     title.textContent = doc.title;
+    tabs.render();
     if (remote && !dirty && area.value !== doc.text) {
       const { selectionStart, selectionEnd } = area;
       area.value = doc.text;

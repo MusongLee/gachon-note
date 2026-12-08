@@ -24,8 +24,8 @@ function route() {
   }
   const doc = store.get(docId);
   if (!doc) {
-    root.replaceChildren(el('div', { class: 'login' }, el('p', {}, '문서를 불러오는 중입니다'),
-      el('button', { onclick: () => { location.hash = ''; } }, '보관함')));
+    root.replaceChildren(el('div', { class: 'login' }, el('p', {}, 'Loading the document'),
+      el('button', { onclick: () => { location.hash = ''; } }, 'My Files')));
     waiting = store.onChange(() => { if (store.get(docId)) route(); });
   } else if (doc.trashed) location.hash = '';
   else {
@@ -57,7 +57,7 @@ function showLogin() {
     class: 'primary',
     onclick: async () => {
       if (!auth.configured()) {
-        await enter({ email: 'local', name: '체험 모드', local: true });
+        await enter({ email: 'local', name: 'Trial mode', local: true });
         return;
       }
       button.disabled = true;
@@ -68,14 +68,14 @@ function showLogin() {
         button.disabled = false;
       }
     }
-  }, auth.configured() ? '가천대 Google 계정으로 로그인' : '체험 모드로 시작');
+  }, auth.configured() ? 'Sign in with your Gachon Google account' : 'Start in trial mode');
   root.replaceChildren(el('div', { class: 'login' },
     el('h1', {}, el('img', { src: 'icons/logo.png', alt: 'G-Note', class: 'login-logo' })),
     el('p', {}, auth.configured()
-      ? `@${config.domain} 계정만 사용할 수 있습니다`
-      : '구글 로그인이 아직 설정되지 않았습니다. 지금은 이 기기에만 저장됩니다'),
+      ? `Only @${config.domain} accounts can be used`
+      : 'Google sign-in is not set up yet. Notes are saved on this device only'),
     button,
-    el('small', {}, '가천대학교와 관련 없는 학생 제작 비공식 앱입니다')));
+    el('small', {}, 'Unofficial student-made app, not affiliated with Gachon University')));
   if (auth.configured()) auth.loadGoogle().catch(() => {});
 }
 

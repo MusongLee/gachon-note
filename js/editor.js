@@ -6,15 +6,20 @@ import { drawItem, drawStroke, drawTemplate, textHeight, FONT } from './render.j
 import { bounds, hits, densify, dist, transform, cluster } from './geometry.js';
 import { createRecorder, createPlayer } from './audio.js';
 import { exportDoc, exportImage, pageCanvas } from './export.js';
-import { el, uid, toast, confirmDialog, choose, pickFile, debounce, download, icon } from './util.js';
+import { el, uid, toast, ask, confirmDialog, choose, pickFile, debounce, download, icon } from './util.js';
 import { syncBadge } from './status.js';
+import { tabStrip, rememberPage } from './tabs.js';
 
-const TOOLS = [['pen', '펜'], ['hl', '형광펜'], ['eraser', '지우개'], ['shape', '도형'], ['text', '글상자']];
+const TOOLS = [['pen', 'Pen'], ['hl', 'Highlighter'], ['eraser', 'Eraser'], ['shape', 'Shapes'], ['text', 'Text Box']];
 const COLORS = ['#111827', '#dc2626', '#2563eb', '#16a34a', '#9333ea', '#ea580c', '#facc15', '#ffffff'];
 const PAGE_GAP = 18;
 const MARGIN = 12;
 const FIT_GAP = 28;
 const GROUP_GAP = 12;
+const ERASERS = [[6, 'Small', 12], [12, 'Medium', 20], [24, 'Large', 30]];
+const AUDIO = { size: 36, min: 24, max: 72 };
+const sessions = new Map();
+let mode = 'annotate';
 const prefs = {
   tool: 'pen',
   color: '#111827',
@@ -24,13 +29,14 @@ const prefs = {
   pressure: true,
   hlSize: 2,
   hlOpacity: 0.25,
-  eraserSize: 10,
+  eraserSize: 12,
   shape: 'line',
   eraser: 'object',
   finger: false,
   ...JSON.parse(localStorage.getItem('gn.prefs') || '{}')
 };
 if (!TOOLS.some(([id]) => id === prefs.tool)) prefs.tool = null;
+if (!ERASERS.some(([size]) => size === prefs.eraserSize)) prefs.eraserSize = 12;
 const savePrefs = () => localStorage.setItem('gn.prefs', JSON.stringify(prefs));
 let clipboard = [];
 
@@ -39,9 +45,13 @@ export function openEditor(root, docId, startPage) {
   const { signal } = abort;
   const view = { s: 1, x: 0, y: 0 };
   const pointers = new Map();
-  const undoStack = [];
-  const redoStack = [];
-  let page = pagesOf(docId).find((p) => p.id === startPage) ?? pagesOf(docId)[0];
+  const session = sessions.get(docId) ?? { undo: [], redo: [] };
+  sessions.set(docId, session);
+  const { undo: undoStack, redo: redoStack } = session;
+  let page = pagesOf(docId).find((p) => p.id === (startPage || session.page)) ?? pagesOf(docId)[0];
+  let chipTimer = 0;
+  let jumping = false;
+  let scrubbing = false;
   let gesture = null;
   let selection = new Set();
   let selectionPage = null;
@@ -72,10 +82,13 @@ export function openEditor(root, docId, startPage) {
   const stage = el('div', { class: 'stage' }, base, live);
   const side = el('aside', { class: 'side', hidden: true });
   const title = el('span', { class: 'doc-title' });
-  const pageLabel = el('button', { class: 'page-label', onclick: () => togglePanel('pages') });
+  const pageChip = el('button', { class: 'page-chip', onclick: openJump });
+  const jumper = el('form', { class: 'jumper', hidden: true, onsubmit: jump },
+    el('input', { type: 'text', inputmode: 'numeric', pattern: '[0-9]*', placeholder: 'Page number', 'aria-label': 'Page number' }),
+    el('button', { type: 'submit' }, 'Go'));
   const options = el('div', { class: 'options' });
   const pop = el('div', { class: 'pop', hidden: true });
-  const dot = el('button', { class: 'dot', 'aria-label': '펜 설정', onclick: () => { popOpen = !popOpen; renderOptions(); } });
+  const dot = el('button', { class: 'dot', 'aria-label': 'Tool settings', onclick: () => { popOpen = !popOpen; renderOptions(); } });
   const toolbar = el('div', { class: 'tools' }, TOOLS.map(([id, label]) =>
     el('button', {
       'data-tool': id,
@@ -85,36 +98,138 @@ export function openEditor(root, docId, startPage) {
       onclick: () => setTool(id)
     }, icon(id))));
   const iconButton = (name, label, onclick) => el('button', { class: 'iconic', 'aria-label': label, title: label, onclick }, icon(name));
-  const recordButton = iconButton('record', '녹음', toggleRecording);
-  const undoButton = iconButton('undo', '실행취소', () => history(undoStack, redoStack, 'before'));
-  const redoButton = iconButton('redo', '다시실행', () => history(redoStack, undoStack, 'after'));
+  const recordButton = iconButton('record', 'Record', toggleRecording);
+  const undoButton = iconButton('undo', 'Undo', () => history(undoStack, redoStack, 'before'));
+  const redoButton = iconButton('redo', 'Redo', () => history(redoStack, undoStack, 'after'));
   const isBoard = store.get(docId).type === 'whiteboard';
+  const bare = (name, label, onclick) => el('button', { class: 'bare', 'aria-label': label, title: label, onclick }, icon(name));
+  const pageTools = el('div', { class: 'tools' },
+    iconButton('page-add', 'Add Page', addPage),
+    iconButton('page-delete', 'Delete Page', deletePage),
+    iconButton('more', 'More page options', pageMenu));
+  const modes = el('div', { class: 'bar modes' }, [['annotate', 'Annotate'], ['page', 'Page']]
+    .filter(([id]) => id === 'annotate' || !isBoard)
+    .map(([id, label]) => el('button', { 'data-mode': id, onclick: () => setMode(id) }, label)));
+  const tabs = tabStrip(docId);
 
   root.replaceChildren(el('div', { class: 'editor' },
     el('header', { class: 'bar' },
-      iconButton('back', '보관함', () => { location.hash = ''; }),
+      bare('back', 'My Files', () => { location.hash = ''; }),
       title,
+      bare('rename', 'Rename', rename),
       syncBadge(signal),
       el('span', { class: 'spacer' }),
       undoButton, redoButton,
-      iconButton('photo', '사진', addImage),
+      iconButton('photo', 'Photo', addImage),
       recordButton,
-      iconButton('recordings', '녹음목록', () => togglePanel('recordings')),
-      iconButton('share', '내보내기', exportMenu)),
-    el('div', { class: 'bar sub tool-bar' }, toolbar),
-    el('div', { class: 'body' }, side, stage),
-    el('footer', { class: 'bar' },
-      isBoard ? null : [
-        pageLabel,
-        el('button', { class: 'labelled', onclick: addPage }, icon('add'), '페이지 추가'),
-        el('button', { onclick: pageMenu }, '페이지 설정')
-      ],
-      el('span', { class: 'spacer' }),
-      el('button', { onclick: () => zoomStep(1 / 1.25) }, '축소'),
-      el('button', { onclick: () => zoomStep(1.25) }, '확대'),
-      el('button', { onclick: fit }, '맞춤'))
+      iconButton('recordings', 'Recordings', () => togglePanel('recordings')),
+      iconButton('share', 'Export', exportMenu)),
+    modes,
+    el('div', { class: 'bar sub tool-bar' }, toolbar, pageTools),
+    tabs.node,
+    el('div', { class: 'body' }, side, stage)
   ));
-  stage.append(options, pop);
+  const seekRange = el('input', { type: 'range', min: 0, step: 0.1, 'aria-label': 'Playback position' });
+  const seekTime = el('span', {});
+  const seekBar = el('div', { class: 'seek', hidden: true }, seekRange, seekTime);
+  stage.append(options, pop, seekBar, pageChip, jumper);
+  seekRange.addEventListener('input', () => {
+    scrubbing = true;
+    seekTo(Number(seekRange.value));
+  });
+  seekRange.addEventListener('change', () => { scrubbing = false; });
+
+  function soundSelected() {
+    if (prefs.tool || selection.size !== 1) return null;
+    const [item] = selected();
+    return item?.type === 'audio' && store.get(item.rec) ? item : null;
+  }
+
+  function segmentsOf(item) {
+    return chain(item.rec).map((id) => store.get(id));
+  }
+
+  function seekTo(seconds) {
+    const item = soundSelected();
+    if (!item) return;
+    const list = segmentsOf(item);
+    let rest = seconds;
+    let at = 0;
+    while (at < list.length - 1 && rest >= list[at].dur) rest -= list[at++].dur;
+    seekTime.textContent = `${clock(seconds)} / ${clock(list.reduce((sum, r) => sum + r.dur, 0))}`;
+    player.seek(list[at], rest).catch(() => toast('This recording cannot be played yet'));
+  }
+
+  function placeSeek() {
+    const item = soundSelected();
+    const slot = item && slotOf(selectionPage);
+    const dragging = gesture && (gesture.type === 'move' || gesture.type === 'scale') && gesture.moved;
+    const left = slot ? view.x + (slot.x + item.x + item.w / 2) * view.s : 0;
+    const top = slot ? view.y + (slot.y + item.y) * view.s : 0;
+    const bottom = slot ? top + item.h * view.s : 0;
+    const off = !slot || dragging || bottom < 0 || top > stage.clientHeight;
+    seekBar.hidden = off;
+    if (off) return;
+    const list = segmentsOf(item);
+    const total = list.reduce((sum, r) => sum + r.dur, 0);
+    const index = list.findIndex((r) => r.id === player.current?.id);
+    const now = index < 0 ? 0 : list.slice(0, index).reduce((sum, r) => sum + r.dur, 0) + player.audio.currentTime;
+    if (!scrubbing) {
+      seekRange.max = total;
+      seekRange.value = Math.min(total, now);
+      seekTime.textContent = `${clock(Math.min(total, now))} / ${clock(total)}`;
+    }
+    const half = seekBar.offsetWidth / 2;
+    const below = bottom + 14 + seekBar.offsetHeight < stage.clientHeight;
+    seekBar.style.left = `${Math.max(8, Math.min(stage.clientWidth - seekBar.offsetWidth - 8, left - half))}px`;
+    seekBar.style.top = `${below ? bottom + 14 : top - seekBar.offsetHeight - 14}px`;
+  }
+
+  function setMode(next) {
+    mode = isBoard ? 'annotate' : next;
+    popOpen = false;
+    for (const button of modes.children) button.classList.toggle('on', button.dataset.mode === mode);
+    toolbar.hidden = mode !== 'annotate';
+    pageTools.hidden = mode !== 'page';
+    renderOptions();
+  }
+
+  async function rename() {
+    const name = await ask('Rename', store.get(docId).title);
+    if (name && !signal.aborted) await store.patch(docId, { title: name });
+  }
+
+  function showChip() {
+    if (isBoard || !page) return;
+    const pages = pagesOf(docId);
+    pageChip.textContent = `${pages.findIndex((p) => p.id === page.id) + 1} of ${pages.length}`;
+    pageChip.classList.add('show');
+    clearTimeout(chipTimer);
+    chipTimer = setTimeout(() => pageChip.classList.remove('show'), 1800);
+  }
+
+  function openJump() {
+    jumping = true;
+    jumper.hidden = false;
+    jumper.firstChild.value = '';
+    jumper.firstChild.focus();
+  }
+
+  function closeJump() {
+    if (!jumping) return;
+    jumping = false;
+    jumper.hidden = true;
+    jumper.firstChild.blur();
+  }
+
+  function jump(e) {
+    e.preventDefault();
+    const target = pagesOf(docId)[Number(jumper.firstChild.value.trim()) - 1];
+    if (!target) return;
+    closeJump();
+    stopMomentum();
+    goTo(target.id);
+  }
 
   function items(pageId) {
     if (!index) {
@@ -172,7 +287,6 @@ export function openEditor(root, docId, startPage) {
   function setCurrent(next) {
     if (!next || next.id === page?.id) return;
     page = next;
-    renderHeader();
     markThumb();
     saveLocation();
   }
@@ -199,6 +313,7 @@ export function openEditor(root, docId, startPage) {
   function moved() {
     clamp();
     updateCurrent();
+    showChip();
     draw();
     renderBackgrounds();
   }
@@ -218,6 +333,7 @@ export function openEditor(root, docId, startPage) {
       clamp();
     }
     setCurrent(slot.page);
+    showChip();
     draw();
     renderBackgrounds();
   }
@@ -232,7 +348,10 @@ export function openEditor(root, docId, startPage) {
     const ratio = first ? 1 : stage.clientWidth / size.w;
     size = { w: stage.clientWidth, h: stage.clientHeight };
     if (first) {
-      fit();
+      if (session.view && session.width === stage.clientWidth) {
+        Object.assign(view, session.view);
+        moved();
+      } else fit();
       return;
     }
     if (!isBoard && ratio !== 1) {
@@ -284,12 +403,6 @@ export function openEditor(root, docId, startPage) {
     momentum = requestAnimationFrame(tick);
   }
   const snapSoon = debounce(() => { if (!signal.aborted) snapToFit(); }, 220);
-
-  function zoomStep(factor) {
-    stopMomentum();
-    zoomAt(stage.clientWidth / 2, stage.clientHeight / 2, factor);
-    snapToFit();
-  }
 
   function zoomAt(cx, cy, factor) {
     finishText();
@@ -376,12 +489,15 @@ export function openEditor(root, docId, startPage) {
       for (const item of items(p.id)) {
         if (textEditor?.id === item.id) continue;
         const shown = preview?.has(item.id) ? preview.get(item.id) : [item];
-        ctx.globalAlpha = playback && item.t > playback.time && item.t <= playback.rec.start + playback.rec.dur * 1000 ? 0.18 : 1;
-        for (const part of shown) drawItem(ctx, part, draw);
+        const unheard = playback && item.t > playback.time && item.t <= playback.rec.start + playback.rec.dur * 1000;
+        if (item.type === 'audio') ctx.globalAlpha = !prefs.tool && selection.has(item.id) ? 1 : 0.4;
+        else ctx.globalAlpha = unheard ? 0.18 : 1;
+        for (const part of shown) drawItem(ctx, part, draw, part.type === 'audio' && isPlaying(part));
       }
       ctx.restore();
     }
     paintLive();
+    placeSeek();
   }
 
   function drawLive() {
@@ -505,20 +621,30 @@ export function openEditor(root, docId, startPage) {
       button.classList.toggle('on', on);
       button.setAttribute('aria-pressed', String(on));
     }
-    const inked = tool === 'pen' || tool === 'hl';
+    const dotted = tool === 'pen' || tool === 'hl' || tool === 'eraser';
     const colorKey = tool === 'hl' ? 'hlColor' : 'color';
-    if (inked) {
+    if (dotted) {
       toolbar.querySelector(`[data-tool="${tool}"]`).after(dot);
-      dot.style.background = prefs[colorKey];
+      dot.style.background = tool === 'eraser' ? '#9ca3af' : prefs[colorKey];
     } else dot.remove();
-    pop.hidden = !(inked && popOpen);
+    pop.hidden = !(dotted && popOpen && mode === 'annotate');
     if (!pop.hidden) {
-      pop.replaceChildren(
-        el('div', { class: 'row' }, swatches(colorKey)),
-        el('div', { class: 'row' }, tool === 'pen' ? slider('굵기', 'penSize', 0.5, 10, 0.5) : slider('굵기', 'hlSize', 0.5, 10, 0.5)),
-        tool === 'pen'
-          ? el('div', { class: 'row' }, el('span', {}, '펜압'), segments('pressure', [[false, '일정'], [true, '필압']]))
-          : el('div', { class: 'row' }, el('span', {}, '불투명도'), segments('hlOpacity', [[0.25, '25%'], [0.5, '50%'], [0.75, '75%'], [1, '100%']])));
+      if (tool === 'eraser') {
+        pop.replaceChildren(
+          el('div', { class: 'row' }, segments('eraser', [['object', 'Whole'], ['partial', 'Partial']])),
+          el('div', { class: 'row sizes' }, ERASERS.map(([value, label, width]) => el('button', {
+            class: `size${prefs.eraserSize === value ? ' on' : ''}`,
+            'aria-label': label,
+            onclick: () => { prefs.eraserSize = value; savePrefs(); renderOptions(); }
+          }, el('i', { style: `width:${width}px;height:${width}px` })))));
+      } else {
+        pop.replaceChildren(
+          el('div', { class: 'row' }, swatches(colorKey)),
+          el('div', { class: 'row' }, slider('Thickness', tool === 'pen' ? 'penSize' : 'hlSize', 0.5, 10, 0.5)),
+          tool === 'pen'
+            ? el('div', { class: 'row' }, el('span', {}, 'Tip sensitivity'), segments('pressure', [[false, 'Persistent'], [true, 'Variable']]))
+            : el('div', { class: 'row' }, el('span', {}, 'Opacity'), segments('hlOpacity', [[0.25, '25%'], [0.5, '50%'], [0.75, '75%'], [1, '100%']])));
+      }
       const area = stage.getBoundingClientRect();
       const anchor = dot.getBoundingClientRect();
       const left = anchor.left + anchor.width / 2 - area.left - pop.offsetWidth / 2;
@@ -526,21 +652,22 @@ export function openEditor(root, docId, startPage) {
     }
     const parts = [];
     const choosing = !tool && selection.size;
-    if (tool === 'shape' || tool === 'text' || choosing) parts.push(swatches('color'));
-    if (tool === 'shape' || tool === 'text') parts.push(slider('굵기', 'size', 0.5, 10, 0.5));
-    if (tool === 'shape') {
+    const drawing = mode === 'annotate' && (tool === 'shape' || tool === 'text');
+    const sound = choosing && selected().some((i) => i.type === 'audio');
+    if (drawing || (choosing && !sound)) parts.push(swatches('color'));
+    if (drawing) parts.push(slider('Thickness', 'size', 0.5, 10, 0.5));
+    if (drawing && tool === 'shape') {
       parts.push(el('select', { onchange: (e) => { prefs.shape = e.target.value; savePrefs(); } },
-        [['line', '직선'], ['arrow', '화살표'], ['rect', '사각형'], ['ellipse', '타원']].map(([value, label]) =>
+        [['line', 'Line'], ['arrow', 'Arrow'], ['rect', 'Rectangle'], ['ellipse', 'Ellipse']].map(([value, label]) =>
           el('option', { value, selected: prefs.shape === value }, label))));
     }
-    if (tool === 'eraser') parts.push(segments('eraser', [['object', '획 전체'], ['partial', '부분']]), slider('크기', 'eraserSize', 3, 50, 1));
     if (choosing) {
       parts.push(
-        el('button', { onclick: copySelection }, '복사'),
-        el('button', { onclick: duplicateSelection }, '복제'),
-        el('button', { onclick: deleteSelection }, '삭제'));
+        el('button', { onclick: copySelection }, 'Copy'),
+        el('button', { onclick: duplicateSelection }, 'Duplicate'),
+        el('button', { onclick: deleteSelection }, 'Delete'));
     }
-    if (!tool && clipboard.length) parts.push(el('button', { onclick: paste }, '붙여넣기'));
+    if (!tool && clipboard.length) parts.push(el('button', { onclick: paste }, 'Paste'));
     options.replaceChildren(...parts.flat());
     options.hidden = !options.childElementCount;
   }
@@ -559,7 +686,7 @@ export function openEditor(root, docId, startPage) {
     const copies = list.map((i) => ({
       ...transform(i, (x) => x + offset, (y) => y + offset, 1),
       ...identity(newItem({}, pageId)),
-      ...(i.type !== 'image' && { group })
+      ...(i.type !== 'image' && i.type !== 'audio' && { group })
     }));
     commit(copies);
     select(copies, pageId);
@@ -567,7 +694,7 @@ export function openEditor(root, docId, startPage) {
   const identity = ({ id, doc, page: p, z, t }) => ({ id, doc, page: p, z, t });
   function copySelection() {
     clipboard = structuredClone(selected());
-    toast('복사했습니다');
+    toast('Copied');
     renderOptions();
   }
   const paste = () => clipboard.length && place(clipboard, 24, page.id);
@@ -579,6 +706,8 @@ export function openEditor(root, docId, startPage) {
     renderOptions();
   }
 
+  const solo = (i) => i.type === 'image' || i.type === 'audio';
+
   function tapSelect(point) {
     const slot = slotAt(point);
     selection.clear();
@@ -586,14 +715,15 @@ export function openEditor(root, docId, startPage) {
       const x = point[0] - slot.x;
       const y = point[1] - slot.y;
       const list = [...items(slot.page.id)].reverse();
-      const hit = list.find((i) => i.type !== 'image' && hits(i, x, y, 9 / view.s))
+      const hit = list.find((i) => i.type === 'audio' && hits(i, x, y, 4 / view.s))
+        ?? list.find((i) => !solo(i) && hits(i, x, y, 9 / view.s))
         ?? list.find((i) => i.type === 'image' && hits(i, x, y, 0));
       if (hit) {
         let group = [hit];
-        if (hit.group) group = list.filter((i) => i.group === hit.group);
-        else if (hit.type !== 'image') {
+        if (!solo(hit) && hit.group) group = list.filter((i) => i.group === hit.group);
+        else if (!solo(hit)) {
           const id = uid();
-          group = cluster(list.filter((i) => i.type !== 'image' && !i.group), hit, GROUP_GAP);
+          group = cluster(list.filter((i) => !solo(i) && !i.group), hit, GROUP_GAP);
           store.put(group.map((i) => ({ ...i, group: id })));
         }
         selectionPage = slot.page.id;
@@ -620,7 +750,7 @@ export function openEditor(root, docId, startPage) {
       const parts = preview.get(item.id) ?? [item];
       let changed = false;
       const next = parts.flatMap((part) => {
-        if (part.type === 'image' || part.type === 'text' || !hits(part, x, y, radius)) return [part];
+        if (solo(part) || part.type === 'text' || !hits(part, x, y, radius)) return [part];
         changed = true;
         if (prefs.eraser === 'object' || part.type === 'shape') return [];
         const segments = [[]];
@@ -651,10 +781,11 @@ export function openEditor(root, docId, startPage) {
     if (!slot || !selected().length) return false;
     const [x, y] = toPage(e, slot);
     const b = bounds(selected());
-    const type = dist(x, y, b.x + b.w, b.y + b.h) < 18 / view.s ? 'scale'
+    const grip = soundSelected() ? Math.min(18 / view.s, b.w * 0.4) : 18 / view.s;
+    const type = dist(x, y, b.x + b.w, b.y + b.h) < grip ? 'scale'
       : x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h ? 'move' : null;
     if (!type) return false;
-    gesture = { type, id: e.pointerId, slot, from: [x, y], box: b, items: selected() };
+    gesture = { type, id: e.pointerId, slot, from: [x, y], box: b, items: selected(), time: e.timeStamp, start: local(e), moved: false };
     return true;
   }
 
@@ -666,7 +797,9 @@ export function openEditor(root, docId, startPage) {
       const dy = point[1] - from[1];
       apply = (i) => transform(i, (x) => round(x + dx), (y) => round(y + dy), 1);
     } else {
-      const k = Math.max(0.1, dist(point[0], point[1], box.x, box.y) / Math.max(1, Math.hypot(box.w, box.h)));
+      let k = Math.max(0.1, dist(point[0], point[1], box.x, box.y) / Math.max(1, Math.hypot(box.w, box.h)));
+      const [only] = gesture.items;
+      if (gesture.items.length === 1 && only.type === 'audio') k = Math.max(AUDIO.min / only.w, Math.min(AUDIO.max / only.w, k));
       apply = (i) => transform(i, (x) => round(box.x + (x - box.x) * k), (y) => round(box.y + (y - box.y) * k), k);
     }
     preview = new Map(gesture.items.map((i) => [i.id, [apply(i)]]));
@@ -815,6 +948,7 @@ export function openEditor(root, docId, startPage) {
     sync.hold();
     if (!layout.length) return;
     if (textEditor) { finishText(); return; }
+    closeJump();
     const touch = e.pointerType === 'touch';
     if (touch && Date.now() < penUntil) return;
     const wasFlinging = stopMomentum();
@@ -881,7 +1015,11 @@ export function openEditor(root, docId, startPage) {
       Object.assign(gesture.item, { x2: round(x), y2: round(y) });
       paintLive();
     } else if (gesture.type === 'erase') erase(toWorld(e));
-    else if (gesture.type === 'move' || gesture.type === 'scale') moveSelection(toPage(e, gesture.slot));
+    else if (gesture.type === 'move' || gesture.type === 'scale') {
+      const at = local(e);
+      gesture.moved ||= dist(at.x, at.y, gesture.start.x, gesture.start.y) > 8;
+      if (gesture.moved) moveSelection(toPage(e, gesture.slot));
+    }
   }, { signal });
 
   function release(e, cancelled) {
@@ -913,7 +1051,7 @@ export function openEditor(root, docId, startPage) {
         const changes = [...preview.values()].flat().filter((i) => store.get(i.id));
         preview = null;
         commit(changes);
-      }
+      } else if (!gesture.moved && e.timeStamp - gesture.time < 450 && gesture.items[0].type === 'audio') toggleSound(gesture.items[0]);
     } else if (gesture.type === 'tap') startText(gesture.slot, gesture.point);
     else if (gesture.type === 'pan') {
       const { tappable, moved: dragged, time, trail } = gesture;
@@ -1002,7 +1140,7 @@ export function openEditor(root, docId, startPage) {
         }, target.id));
       } catch (error) {
         console.warn(error);
-        toast('이 이미지는 불러올 수 없습니다');
+        toast('This image could not be loaded');
       }
     }
     if (!added.length) return;
@@ -1034,24 +1172,37 @@ export function openEditor(root, docId, startPage) {
     goTo(created.id);
   }
 
+  async function deletePage() {
+    const target = page;
+    const pages = pagesOf(docId);
+    const at = pages.findIndex((p) => p.id === target.id);
+    if (pages.length === 1) toast('The last page cannot be deleted');
+    else if (await confirmDialog(`Delete page ${at + 1}?`)) {
+      const next = pages[at + 1] ?? pages[at - 1];
+      await store.remove([target.id, ...itemsOf(target.id).map((i) => i.id)]);
+      goTo(next.id);
+    }
+  }
+
   async function pageMenu() {
-    const action = await choose('페이지 설정', [
-      { label: '줄 노트', value: 'lined' },
-      { label: '모눈', value: 'grid' },
-      { label: '점', value: 'dots' },
-      { label: '코넬', value: 'cornell' },
-      { label: '무지', value: 'blank' },
-      { label: '종이 색 전환', value: 'color' },
-      { label: page.bookmark ? '책갈피 해제' : '책갈피', value: 'bookmark' },
-      { label: '페이지 복제', value: 'copy' },
-      { label: '앞으로 이동', value: 'up' },
-      { label: '뒤로 이동', value: 'down' },
-      { label: 'PDF 끼워넣기', value: 'pdf' },
-      { label: '페이지 삭제', value: 'delete' }
+    const action = await choose('Page options', [
+      { label: 'All pages', value: 'all' },
+      { label: 'Lined', value: 'lined' },
+      { label: 'Grid', value: 'grid' },
+      { label: 'Dotted', value: 'dots' },
+      { label: 'Cornell', value: 'cornell' },
+      { label: 'Blank', value: 'blank' },
+      { label: 'Change paper color', value: 'color' },
+      { label: page.bookmark ? 'Remove bookmark' : 'Bookmark', value: 'bookmark' },
+      { label: 'Duplicate page', value: 'copy' },
+      { label: 'Move earlier', value: 'up' },
+      { label: 'Move later', value: 'down' },
+      { label: 'Insert PDF', value: 'pdf' }
     ]);
     const pages = pagesOf(docId);
     const at = pages.findIndex((p) => p.id === page.id);
-    if (['lined', 'grid', 'dots', 'cornell', 'blank'].includes(action)) await store.patch(page.id, { template: action });
+    if (action === 'all') togglePanel('pages');
+    else if (['lined', 'grid', 'dots', 'cornell', 'blank'].includes(action)) await store.patch(page.id, { template: action });
     else if (action === 'color') await store.patch(page.id, { color: page.color === '#ffffff' ? '#fdf6e3' : page.color === '#fdf6e3' ? '#1f2328' : '#ffffff' });
     else if (action === 'bookmark') await store.patch(page.id, { bookmark: !page.bookmark });
     else if (action === 'copy') {
@@ -1076,23 +1227,16 @@ export function openEditor(root, docId, startPage) {
         goTo(added[0].id);
       } catch (error) {
         console.warn(error);
-        toast('PDF를 열 수 없습니다');
-      }
-    } else if (action === 'delete') {
-      if (pages.length === 1) toast('마지막 페이지는 삭제할 수 없습니다');
-      else if (await confirmDialog('이 페이지를 삭제할까요?')) {
-        const next = pages[at + 1] ?? pages[at - 1];
-        await store.remove([page.id, ...itemsOf(page.id).map((i) => i.id)]);
-        goTo(next.id);
+        toast('This PDF could not be opened');
       }
     }
   }
 
   async function exportMenu() {
-    const action = await choose('내보내기', [
-      { label: '전체 PDF', value: 'pdf' },
-      { label: '현재 페이지 PNG', value: 'png' },
-      { label: '필기 진단 파일', value: 'trace' }
+    const action = await choose('Export', [
+      { label: 'Whole PDF', value: 'pdf' },
+      { label: 'Current page (PNG)', value: 'png' },
+      { label: 'Pen diagnostics', value: 'trace' }
     ]);
     if (!action) return;
     if (action === 'trace') {
@@ -1100,26 +1244,83 @@ export function openEditor(root, docId, startPage) {
       download(new Blob([JSON.stringify(data)], { type: 'application/json' }), 'pen-trace.json');
       return;
     }
-    toast('내보내는 중입니다');
+    toast('Exporting');
     try {
       if (action === 'pdf') await exportDoc(docId);
       else await exportImage(page, store.get(docId).title);
     } catch (error) {
       console.warn(error);
-      toast('내보내지 못했습니다. 동기화가 끝난 뒤 다시 시도하세요');
+      toast('Export failed. Try again after sync finishes');
     }
   }
 
   const player = createPlayer((state) => {
     playback = state && !state.paused ? state : null;
+    markPlaying();
     draw();
   });
+  const follows = (a, b) => b.start - (a.start + a.dur * 1000) < 3000;
   player.audio.addEventListener('ended', () => {
     const list = recordingsOf(docId);
-    const index = list.findIndex((r) => r.id === player.current?.id);
-    const next = list[index + 1];
-    if (next && next.start - (list[index].start + list[index].dur * 1000) < 3000) player.play(next);
+    const at = list.findIndex((r) => r.id === player.current?.id);
+    const next = list[at + 1];
+    if (next && follows(list[at], next)) player.play(next);
   }, { signal });
+
+  function chain(recId) {
+    const list = recordingsOf(docId);
+    let at = list.findIndex((r) => r.id === recId);
+    const out = [recId];
+    while (at >= 0 && list[at + 1] && follows(list[at], list[at + 1])) out.push(list[++at].id);
+    return out;
+  }
+  const isPlaying = (item) => Boolean(playback) && chain(item.rec).includes(playback.rec.id);
+  const play = (rec) => player.play(rec).catch(() => toast('This recording cannot be played yet'));
+
+  function toggleSound(item) {
+    const rec = store.get(item.rec);
+    if (!rec) {
+      toast('This recording is not available');
+      return;
+    }
+    const current = player.current && chain(item.rec).includes(player.current.id) ? player.current : null;
+    if (current && !player.audio.paused) player.audio.pause();
+    else play(current && !player.audio.ended ? current : rec);
+  }
+
+  function placeSound(rec) {
+    if (!page) return;
+    const slot = slotOf(page.id);
+    const middle = (stage.clientHeight / 2 - view.y) / view.s - slot.y;
+    const cx = isBoard ? (stage.clientWidth / 2 - view.x) / view.s : page.w / 2;
+    const cy = isBoard ? middle : Math.max(AUDIO.size, Math.min(page.h - AUDIO.size, middle));
+    const taken = items(page.id).filter((i) => i.type === 'audio').length % 5;
+    const item = newItem({
+      type: 'audio', rec: rec.id, w: AUDIO.size, h: AUDIO.size,
+      x: round(cx - AUDIO.size / 2 + taken * 14), y: round(cy - AUDIO.size / 2 + taken * 14)
+    });
+    commit([item]);
+    selection.clear();
+    select([], page.id);
+  }
+
+  function markPlaying() {
+    for (const button of side.querySelectorAll('[data-rec]')) {
+      const on = playback?.rec.id === button.dataset.rec;
+      button.replaceChildren(icon(on ? 'pause' : 'play'));
+      button.setAttribute('aria-label', on ? 'Pause' : 'Play');
+    }
+  }
+
+  async function removeRecording(rec) {
+    if (!(await confirmDialog('Delete this recording?'))) return;
+    if (player.current?.id === rec.id) player.stop();
+    await store.remove([rec.id, ...store.all('item', (i) => i.rec === rec.id).map((i) => i.id)]);
+    if (!store.all('rec', (r) => r.blob === rec.blob).length) {
+      await store.deleteBlob(rec.blob);
+      await sync.queuePurge([rec.blob]);
+    }
+  }
 
   async function toggleRecording() {
     if (startingRecorder) return;
@@ -1127,10 +1328,10 @@ export function openEditor(root, docId, startPage) {
       const active = recorder;
       recorder = null;
       recordButton.replaceChildren(icon('record'));
-      recordButton.setAttribute('aria-label', '녹음');
-      recordButton.classList.remove('recording');
+      recordButton.setAttribute('aria-label', 'Record');
       await active.stop();
-      toast('녹음을 저장했습니다');
+      refreshPanel();
+      toast('Recording saved');
       return;
     }
     startingRecorder = true;
@@ -1140,19 +1341,21 @@ export function openEditor(root, docId, startPage) {
       if (signal.aborted) await created.stop();
       else {
         recorder = created;
-        recordButton.classList.add('recording');
-        recordButton.textContent = '정지 0:00';
-        recordButton.removeAttribute('aria-label');
+        recordButton.replaceChildren(icon('record-stop'));
+        recordButton.setAttribute('aria-label', 'Stop recording');
+        refreshPanel();
       }
     } catch (error) {
       console.warn(error);
-      toast('마이크를 사용할 수 없습니다');
+      toast('The microphone is not available');
     }
     startingRecorder = false;
   }
   const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+  const elapsed = () => `Recording ${clock((Date.now() - recorder.startedAt) / 1000)}`;
   const ticker = setInterval(() => {
-    if (recorder) recordButton.textContent = `정지 ${clock((Date.now() - recorder.startedAt) / 1000)}`;
+    const row = recorder && side.querySelector('.rec-live');
+    if (row) row.textContent = elapsed();
   }, 500);
   addEventListener('beforeunload', (e) => { if (recorder) e.preventDefault(); }, { signal });
 
@@ -1162,33 +1365,35 @@ export function openEditor(root, docId, startPage) {
     renderPanel();
   }
 
+  const panelHead = (text) => el('div', { class: 'side-head' },
+    el('span', {}, text),
+    el('button', { class: 'bare', 'aria-label': 'Close panel', onclick: () => togglePanel(panel) }, '×'));
+
   const thumbs = new Map();
   function renderPanel() {
     if (!panel) return;
     if (panel === 'recordings') {
       const list = recordingsOf(docId);
       side.replaceChildren(
-        el('h3', {}, '녹음 목록'),
-        list.length ? '' : el('p', { class: 'muted' }, '녹음이 없습니다'),
+        panelHead('Recordings'),
+        recorder ? el('p', { class: 'rec-live' }, elapsed()) : '',
+        list.length || recorder ? '' : el('p', { class: 'muted' }, 'No recordings'),
         ...list.map((rec) => el('div', { class: 'rec-row' },
-          el('span', {}, `${new Date(rec.start).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} (${clock(rec.dur)})`),
-          el('button', { onclick: () => player.play(rec).catch(() => toast('아직 재생할 수 없습니다')) }, '재생'),
+          el('span', {}, `${new Date(rec.start).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} (${clock(rec.dur)})`),
           el('button', {
-            onclick: async () => {
-              if (!(await confirmDialog('이 녹음을 삭제할까요?'))) return;
-              if (player.current?.id === rec.id) player.stop();
-              await store.remove([rec.id]);
-              await store.deleteBlob(rec.blob);
-              await sync.queuePurge([rec.blob]);
-            }
-          }, '삭제'))),
+            class: 'iconic', 'data-rec': rec.id,
+            onclick: () => (playback?.rec.id === rec.id ? player.audio.pause() : play(rec))
+          }),
+          el('button', { class: 'labelled', onclick: () => placeSound(rec) }, icon('add'), 'Add'),
+          el('button', { class: 'iconic', 'aria-label': 'Delete recording', onclick: () => removeRecording(rec) }, icon('trash')))),
         player.audio);
       player.audio.controls = true;
+      markPlaying();
       return;
     }
-    side.replaceChildren(el('h3', {}, '페이지'), ...pagesOf(docId).map((p, i) => {
+    side.replaceChildren(panelHead('Pages'), ...pagesOf(docId).map((p, i) => {
       const holder = el('button', { class: `thumb${p.id === page.id ? ' on' : ''}`, 'data-page': p.id, onclick: () => goTo(p.id) },
-        el('span', {}, `${i + 1}${p.bookmark ? ' 책갈피' : ''}`));
+        el('span', {}, `${i + 1}${p.bookmark ? ' · Bookmarked' : ''}`));
       const key = `${p.id}:${p.u}:${itemsOf(p.id).reduce((m, it) => Math.max(m, it.u), 0)}:${itemsOf(p.id).length}`;
       const cached = thumbs.get(key);
       if (cached) holder.prepend(cached);
@@ -1208,10 +1413,7 @@ export function openEditor(root, docId, startPage) {
   const refreshPanel = debounce(() => { if (!signal.aborted) renderPanel(); }, 500);
 
   function renderHeader() {
-    const doc = store.get(docId);
-    title.textContent = doc.title;
-    const pages = pagesOf(docId);
-    pageLabel.textContent = `${pages.findIndex((p) => p.id === page.id) + 1} / ${pages.length}`;
+    title.textContent = store.get(docId).title;
   }
 
   const unsubscribe = store.onChange((changed) => {
@@ -1233,6 +1435,7 @@ export function openEditor(root, docId, startPage) {
     }
     for (const id of selection) if (!store.get(id)) selection.delete(id);
     renderHeader();
+    tabs.render();
     if (first) fit();
     else clamp();
     draw();
@@ -1244,12 +1447,17 @@ export function openEditor(root, docId, startPage) {
   relayout();
   observer.observe(stage);
   updateHistoryButtons();
-  renderOptions();
-  if (page) renderHeader();
-  else toast('페이지를 동기화하는 중입니다');
+  setMode(mode);
+  renderHeader();
+  if (!page) toast('Syncing pages');
 
   return () => {
     finishText();
+    if (page) {
+      Object.assign(session, { page: page.id, view: { ...view }, width: size.w });
+      rememberPage(docId, page.id);
+    }
+    clearTimeout(chipTimer);
     abort.abort();
     unsubscribe();
     observer.disconnect();

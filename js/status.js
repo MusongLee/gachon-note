@@ -3,12 +3,12 @@ import { signIn, configured } from './auth.js';
 import { el, toast } from './util.js';
 
 const LABELS = {
-  local: '이 기기에만 저장',
-  syncing: '동기화 중',
-  synced: '동기화됨',
-  offline: '오프라인',
-  expired: '다시 연결',
-  error: '동기화 재시도 중'
+  local: 'On this device',
+  syncing: 'Syncing',
+  synced: 'Synced',
+  offline: 'Offline',
+  expired: 'Reconnect',
+  error: 'Retrying sync'
 };
 
 export function syncBadge(signal) {
