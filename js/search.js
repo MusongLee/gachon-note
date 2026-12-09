@@ -15,6 +15,17 @@ function flatten(chars) {
   return { text, map };
 }
 
+const join = (chars, from, to) => chars.slice(from, to).map((c, i, all) => (i && c.line !== all[i - 1].line && !/\s/.test(all[i - 1].ch) ? ' ' : '') + c.ch).join('');
+const tidy = (text) => text.replace(/\s+/g, ' ');
+
+function snippet(chars, [from, to]) {
+  const start = Math.max(0, from - 16);
+  const end = Math.min(chars.length, to + 40);
+  const before = tidy(join(chars, start, from + 1).slice(0, -chars[from].ch.length)).trimStart();
+  const after = tidy(join(chars, to - 1, end).slice(chars[to - 1].ch.length)).trimEnd();
+  return [(start ? '\u2026' : '') + before, tidy(join(chars, from, to)), after + (end < chars.length ? '\u2026' : '')];
+}
+
 export async function search(pages, query, onResult, stale) {
   const needle = query.normalize('NFC').toLowerCase();
   for (const [at, page] of pages.entries()) {
@@ -27,6 +38,6 @@ export async function search(pages, query, onResult, stale) {
     for (let i = text.indexOf(needle); i >= 0; i = text.indexOf(needle, i + needle.length)) {
       ranges.push([map[i], map[i + needle.length - 1] + 1]);
     }
-    if (ranges.length) onResult({ page: page.id, number: at + 1, chars, ranges });
+    if (ranges.length) onResult({ page: page.id, number: at + 1, chars, ranges, snippets: ranges.map((range) => snippet(chars, range)) });
   }
 }

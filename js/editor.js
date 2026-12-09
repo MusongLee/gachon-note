@@ -77,6 +77,8 @@ export function openEditor(root, docId, startPage) {
   let placing = null;
   let note = null;
   let found = null;
+  let tapped = null;
+  let replaying = false;
   let right = null;
   let searches = 0;
   let unit = { w: 0, h: 0 };
@@ -583,15 +585,18 @@ export function openEditor(root, docId, startPage) {
     if (!query) return;
     await search(pagesOf(docId), query, (result) => {
       found.pages.set(result.page, result);
-      list.append(el('button', {
-        'data-result': result.page,
-        onclick: (e) => {
-          if (found.at === result.page) return;
-          found.at = result.page;
-          for (const row of list.children) row.classList.toggle('on', row === e.currentTarget);
-          reveal(result);
-        }
-      }, `Page ${result.number} (${result.ranges.length} match${result.ranges.length > 1 ? 'es' : ''})`));
+      const rows = result.snippets.map(([before, hit, after], index) => el('button', {
+        class: 'snippet',
+        onclick: (e) => pick(e.currentTarget, index)
+      }, before, el('mark', {}, hit), after));
+      const pick = (row, index) => {
+        if (found.at?.page === result.page && found.at.index === index) return;
+        found.at = { page: result.page, index };
+        for (const other of list.querySelectorAll('.snippet')) other.classList.toggle('on', other === row);
+        reveal(result, index);
+      };
+      list.append(el('button', { class: 'result-page', 'data-result': result.page, onclick: () => pick(rows[0], 0) },
+        `Page ${result.number} (${result.ranges.length} match${result.ranges.length > 1 ? 'es' : ''})`), ...rows);
       draw();
     }, stale);
     if (stale()) return;
@@ -599,12 +604,12 @@ export function openEditor(root, docId, startPage) {
     status.hidden = list.childElementCount > 0;
   }
 
-  function reveal(result) {
+  function reveal(result, index) {
     const slot = slotOf(result.page);
     if (!slot) return;
     finishText();
     stopMomentum();
-    const [r] = pdftext.rects(result.chars, ...result.ranges[0]);
+    const [r] = pdftext.rects(result.chars, ...result.ranges[index]);
     const left = view.x + (slot.x + r.x0) * view.s;
     const end = view.x + (slot.x + r.x1) * view.s;
     if (left < 0 || end > stage.clientWidth) view.x = stage.clientWidth / 2 - (slot.x + (r.x0 + r.x1) / 2) * view.s;
@@ -1299,7 +1304,7 @@ export function openEditor(root, docId, startPage) {
     for (const slot of found ? visibleSlots() : []) {
       const result = found.pages.get(slot.page.id);
       result?.ranges.forEach((range, i) => {
-        const current = found.at === slot.page.id && i === 0;
+        const current = found.at?.page === slot.page.id && found.at.index === i;
         ctx.fillStyle = current ? 'rgba(255, 183, 0, .6)' : 'rgba(255, 236, 61, .38)';
         for (const r of pdftext.rects(result.chars, ...range)) ctx.fillRect(slot.x + r.x0, slot.y + r.y0, r.x1 - r.x0, r.y1 - r.y0);
       });
@@ -1490,6 +1495,9 @@ export function openEditor(root, docId, startPage) {
         [['line', 'Line'], ['arrow', 'Arrow'], ['rect', 'Rectangle'], ['ellipse', 'Ellipse']].map(([value, label]) =>
           el('option', { value, selected: prefs.shape === value }, label))));
     }
+    const moment = choosing && recordedMoment();
+    if (moment) parts.push(el('button', { onclick: () => playFrom(moment) }, 'Play Recording'));
+    if (replaying && playback) parts.push(el('button', { onclick: () => { replaying = false; player.audio.pause(); renderOptions(); } }, 'Pause Recording'));
     if (choosing) {
       if (!selected().every((i) => i.type === 'mark')) {
         parts.push(
@@ -1553,6 +1561,7 @@ export function openEditor(root, docId, startPage) {
         ?? list.find((i) => !solo(i) && hits(i, x, y, 9 / view.s))
         ?? list.find((i) => i.type === 'image' && hits(i, x, y, 0))
         ?? list.find((i) => i.type === 'mark' && hits(i, x, y, 3 / view.s));
+      tapped = hit?.id;
       if (hit) {
         let group = [hit];
         if (!solo(hit) && hit.group) group = list.filter((i) => i.group === hit.group);
@@ -2167,7 +2176,9 @@ export function openEditor(root, docId, startPage) {
   }
 
   const player = createPlayer((state) => {
+    const was = Boolean(playback);
     playback = state && !state.paused ? state : null;
+    if (replaying && was !== Boolean(playback)) renderOptions();
     markPlaying();
     draw();
   });
@@ -2188,6 +2199,27 @@ export function openEditor(root, docId, startPage) {
   }
   const isPlaying = (item) => Boolean(playback) && chain(item.rec).includes(playback.rec.id);
   const play = (rec) => player.play(rec).catch(() => toast('This recording cannot be played yet'));
+
+  function recordedMoment() {
+    const list = selected();
+    const recordings = recordingsOf(docId);
+    for (const item of [list.find((i) => i.id === tapped), ...list]) {
+      if (!item || item.type === 'audio') continue;
+      const rec = recordings.find((r) => item.t >= r.start && item.t <= r.start + r.dur * 1000);
+      if (rec) return { rec, seconds: Math.max(0, (item.t - rec.start) / 1000 - 2) };
+    }
+    return null;
+  }
+
+  async function playFrom({ rec, seconds }) {
+    replaying = true;
+    try {
+      await player.seek(rec, seconds);
+      await player.play(rec);
+    } catch {
+      toast('This recording cannot be played yet');
+    }
+  }
 
   function toggleSound(item) {
     const rec = store.get(item.rec);
