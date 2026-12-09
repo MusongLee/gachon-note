@@ -1745,6 +1745,7 @@ export function openEditor(root, docId, startPage) {
       if (!found) return;
       const original = gesture.item;
       gesture.original = original;
+      gesture.anchor = { at: original.pts.at(-1).slice(0, 2), x2: found.x2, y2: found.y2 };
       gesture.type = 'shape';
       gesture.item = { ...newItem({ type: 'shape', color: original.color, size: original.size, ...found }, gesture.slot.page.id), id: original.id, z: original.z, t: original.t };
       paintLive();
@@ -1943,7 +1944,10 @@ export function openEditor(root, docId, startPage) {
       drawLive();
     } else if (gesture.type === 'shape') {
       const [x, y] = toPage(e, gesture.slot);
-      Object.assign(gesture.item, { x2: round(x), y2: round(y) });
+      const { anchor } = gesture;
+      Object.assign(gesture.item, anchor
+        ? { x2: round(anchor.x2 + x - anchor.at[0]), y2: round(anchor.y2 + y - anchor.at[1]) }
+        : { x2: round(x), y2: round(y) });
       paintLive();
     } else if (gesture.type === 'erase') erase(toWorld(e));
     else if (gesture.type === 'move' || gesture.type === 'scale') {
