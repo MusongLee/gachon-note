@@ -28,14 +28,30 @@ export function memoPopup(stage, anchor, text, { save, remove, closed }) {
   return { close };
 }
 
-export async function translateText(text, target) {
+async function viaGoogle(text, target) {
   const query = new URLSearchParams({ client: 'gtx', sl: 'auto', tl: target, dt: 't', q: text });
   const response = await fetch(`https://translate.googleapis.com/translate_a/single?${query}`, { referrerPolicy: 'no-referrer' });
   if (!response.ok) throw new Error('Translation failed');
   const data = await response.json();
-  const out = data?.[0]?.map((part) => part?.[0] ?? '').join('').trim();
-  if (!out) throw new Error('Translation failed');
-  return out;
+  return data?.[0]?.map((part) => part?.[0] ?? '').join('').trim();
+}
+
+async function viaMyMemory(text, target) {
+  const query = new URLSearchParams({ q: text.slice(0, 480), langpair: `Autodetect|${target}` });
+  const response = await fetch(`https://api.mymemory.translated.net/get?${query}`, { referrerPolicy: 'no-referrer' });
+  if (!response.ok) throw new Error('Translation failed');
+  const data = await response.json();
+  return String(data?.responseData?.translatedText ?? '').trim();
+}
+
+export async function translateText(text, target) {
+  for (const service of [viaGoogle, viaMyMemory]) {
+    try {
+      const out = await service(text, target);
+      if (out) return out;
+    } catch {}
+  }
+  throw new Error('Translation failed');
 }
 
 export function translatePopup(stage, anchor, { text, target, fallback }, { closed }) {
