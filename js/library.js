@@ -1,7 +1,7 @@
 import * as store from './store.js';
 import * as model from './model.js';
-import { exportDoc, pageCanvas } from './export.js';
-import { el, ask, confirmDialog, pickFile, toast, debounce, uid, icon, dropdown } from './util.js';
+import { exportDoc, pdfFile, pageCanvas } from './export.js';
+import { el, ask, confirmDialog, pickFile, toast, debounce, uid, icon, dropdown, checklist, download } from './util.js';
 import { syncBadge } from './status.js';
 import { accountBar } from './account.js';
 
@@ -26,6 +26,100 @@ export function openLibrary(root, user, onSignOut) {
   });
 
   const open = (id) => { location.hash = `doc/${id}`; };
+  let picked = null;
+  let shown = [];
+
+  const stopSelecting = () => { picked = null; render(); };
+  const chosen = () => shown.filter((d) => picked?.has(d.id));
+
+  async function moveChosen(e) {
+    const folder = await dropdown(e.currentTarget, [
+      { label: 'No folder', value: 'none' },
+      ...store.all('folder').sort((a, b) => a.name.localeCompare(b.name, 'ko')).map((f) => ({ label: f.name, value: f.id }))
+    ]);
+    if (!folder) return;
+    await store.put(chosen().map((d) => ({ ...d, folder: folder === 'none' ? null : folder })));
+    stopSelecting();
+  }
+
+  async function filesOf(docs) {
+    toast(docs.length > 1 ? `Preparing ${docs.length} files` : 'Preparing');
+    const files = [];
+    for (const doc of docs) files.push(await pdfFile(doc.id));
+    return files;
+  }
+
+  async function shareChosen() {
+    const docs = chosen();
+    if (!docs.length) return;
+    try {
+      const files = await filesOf(docs);
+      if (!navigator.canShare?.({ files })) {
+        toast('Sharing is not available here. Use Save');
+        return;
+      }
+      await navigator.share({ files }).catch(async (error) => {
+        if (error.name === 'AbortError') throw error;
+        if (await confirmDialog(`Share ${files.length} file${files.length > 1 ? 's' : ''}?`, 'Share')) await navigator.share({ files });
+      });
+      stopSelecting();
+    } catch (error) {
+      if (error.name !== 'AbortError') toast('Share failed. Try again after sync finishes');
+    }
+  }
+
+  async function saveChosen() {
+    const docs = chosen();
+    if (!docs.length) return;
+    try {
+      for (const file of await filesOf(docs)) {
+        download(file, file.name);
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+      stopSelecting();
+    } catch (error) {
+      console.warn(error);
+      toast('Save failed. Try again after sync finishes');
+    }
+  }
+
+  async function trashChosen() {
+    const docs = chosen();
+    if (!docs.length) return;
+    await store.put(docs.map((d) => ({ ...d, trashed: Date.now() })));
+    toast(`Moved ${docs.length} to Trash`);
+    stopSelecting();
+  }
+
+  async function restoreChosen() {
+    const docs = chosen();
+    if (!docs.length) return;
+    await store.put(docs.map((d) => ({ ...d, trashed: 0 })));
+    stopSelecting();
+  }
+
+  async function destroyChosen() {
+    const docs = chosen();
+    if (!docs.length || !await confirmDialog(`Permanently delete ${docs.length} item${docs.length > 1 ? 's' : ''}? This cannot be undone`)) return;
+    for (const doc of docs) await model.destroyDoc(doc.id);
+    stopSelecting();
+  }
+
+  async function addFromAll() {
+    const folder = store.get(state.folder);
+    const names = new Map(store.all('folder').map((f) => [f.id, f.name]));
+    const rows = store.all('doc', (d) => !d.trashed && d.folder !== folder.id)
+      .sort((a, b) => a.title.localeCompare(b.title, 'ko', { numeric: true }))
+      .map((d) => ({ id: d.id, label: d.title, note: d.folder ? `In ${names.get(d.folder) ?? 'another folder'}` : '' }));
+    if (!rows.length) {
+      toast('Nothing to add');
+      return;
+    }
+    const ids = await checklist(`Add to ${folder.name}`, rows, 'Add');
+    if (!ids?.length) return;
+    await store.put(ids.map((id) => ({ ...store.get(id), folder: folder.id })));
+    toast(`Added ${ids.length} to ${folder.name}`);
+  }
 
   async function create(type) {
     const title = await ask(`New ${TYPES[type]}`, `New ${TYPES[type]}`);
@@ -90,8 +184,9 @@ export function openLibrary(root, user, onSignOut) {
 
   async function folderMenu(e) {
     const folder = store.get(state.folder);
-    const action = await dropdown(e.currentTarget, [{ label: 'Rename', value: 'rename' }, { label: 'Delete folder', value: 'delete', danger: true }]);
-    if (action === 'rename') {
+    const action = await dropdown(e.currentTarget, [{ label: 'Add from My Files', value: 'add' }, { label: 'Rename', value: 'rename' }, { label: 'Delete folder', value: 'delete', danger: true }]);
+    if (action === 'add') await addFromAll();
+    else if (action === 'rename') {
       const name = await ask('Folder name', folder.name);
       if (name) await store.patch(folder.id, { name });
     } else if (action === 'delete' && await confirmDialog('Delete this folder? Its documents are kept')) {
@@ -145,7 +240,7 @@ export function openLibrary(root, user, onSignOut) {
     const folders = store.all('folder').sort((a, b) => a.name.localeCompare(b.name, 'ko'));
     const link = (name, label, section, folder = null) => el('button', {
       class: state.section === section && state.folder === folder ? 'on' : '',
-      onclick: () => { Object.assign(state, { section, folder }); render(); }
+      onclick: () => { Object.assign(state, { section, folder }); picked = null; render(); }
     }, icon(name), el('span', {}, label));
     const folderRow = (f) => {
       const inside = store.all('doc', (d) => d.folder === f.id && !d.trashed).sort((a, b) => a.title.localeCompare(b.title, 'ko'));
@@ -194,18 +289,50 @@ export function openLibrary(root, user, onSignOut) {
       return true;
     }).sort(order).slice(0, recent ? 20 : Infinity);
 
+    shown = docs;
+    if (picked) for (const id of [...picked]) if (!docs.some((d) => d.id === id)) picked.delete(id);
     const folder = state.folder && store.get(state.folder);
-    heading.replaceChildren(
-      query ? 'Search results' : folder ? folder.name : TITLES[state.section] ?? TITLES.all,
-      folder && !query ? el('button', { onclick: folderMenu }, 'Folder options') : '',
-      el('span', { class: 'spacer' }),
-      recent ? '' : el('button', { class: 'labelled sort', onclick: sortMenu }, icon('sort'), SORTS[sort]));
+    const trash = state.section === 'trash';
+    const toggle = (id) => {
+      if (!picked.delete(id)) picked.add(id);
+      render();
+    };
+    if (picked) {
+      const count = picked.size;
+      const act = (label, onclick, extra = '') => el('button', { class: `act ${extra}`, disabled: !count, onclick }, label);
+      heading.replaceChildren(
+        el('button', { class: 'bare cancel', 'aria-label': 'Cancel selection', title: 'Cancel selection', onclick: stopSelecting }, '\u00d7'),
+        el('label', { class: 'all' },
+          el('input', {
+            type: 'checkbox', checked: docs.length > 0 && count === docs.length, disabled: !docs.length,
+            onchange: (e) => { picked = e.target.checked ? new Set(docs.map((d) => d.id)) : new Set(); render(); }
+          }), 'All'),
+        el('span', { class: 'count' }, `${count} selected`),
+        el('span', { class: 'spacer' }),
+        ...(trash
+          ? [act('Restore', restoreChosen), act('Delete', destroyChosen, 'danger')]
+          : [act('Move to', moveChosen), act('Share', shareChosen), act('Save', saveChosen), act('Delete', trashChosen, 'danger')]));
+      heading.classList.add('selecting');
+    } else {
+      heading.classList.remove('selecting');
+      heading.replaceChildren(
+        query ? 'Search results' : folder ? folder.name : TITLES[state.section] ?? TITLES.all,
+        folder && !query ? el('button', { onclick: folderMenu }, 'Folder options') : '',
+        el('span', { class: 'spacer' }),
+        docs.length ? el('button', { class: 'labelled', onclick: () => { picked = new Set(); render(); } }, 'Select') : '',
+        recent ? '' : el('button', { class: 'labelled sort', onclick: sortMenu }, icon('sort'), SORTS[sort]));
+    }
 
-    grid.replaceChildren(...(docs.length ? docs.map((doc) => el('article', { class: 'card' },
-      el('button', { class: 'open', onclick: (e) => (doc.trashed ? docMenu(doc, e.currentTarget) : open(doc.id)) }, cover(doc), el('strong', {}, doc.title)),
+    grid.replaceChildren(...(docs.length ? docs.map((doc) => el('article', { class: `card${picked?.has(doc.id) ? ' picked' : ''}` },
+      el('button', {
+        class: 'open',
+        'aria-pressed': picked ? String(picked.has(doc.id)) : undefined,
+        onclick: (e) => (picked ? toggle(doc.id) : doc.trashed ? docMenu(doc, e.currentTarget) : open(doc.id))
+      }, cover(doc), el('strong', {}, doc.title)),
+      picked ? el('span', { class: 'check' }) : '',
       el('div', { class: 'meta' },
         el('span', {}, `${TYPES[doc.type]}${doc.fav ? ' · Favorite' : ''}`),
-        el('button', { class: 'bare', 'aria-label': 'More', title: 'More', onclick: (e) => docMenu(doc, e.currentTarget) }, icon('more'))))) : [el('p', { class: 'muted' }, 'No documents')]));
+        picked ? '' : el('button', { class: 'bare', 'aria-label': 'More', title: 'More', onclick: (e) => docMenu(doc, e.currentTarget) }, icon('more'))))) : [el('p', { class: 'muted' }, 'No documents')]));
   }
 
   root.replaceChildren(el('div', { class: 'library' },

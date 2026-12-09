@@ -89,10 +89,15 @@ async function buildTextPdf(doc) {
   return out.save();
 }
 
-export async function exportDoc(docId) {
+export async function pdfFile(docId) {
   const doc = store.get(docId);
   const data = doc.type === 'text' ? await buildTextPdf(doc) : await buildPdf(docId);
-  download(new Blob([data], { type: 'application/pdf' }), `${doc.title}.pdf`);
+  return new File([data], `${doc.title.replace(/[\\/:*?"<>|]/g, '_')}.pdf`, { type: 'application/pdf' });
+}
+
+export async function exportDoc(docId) {
+  const file = await pdfFile(docId);
+  download(file, file.name);
 }
 
 export async function exportImage(page, name) {

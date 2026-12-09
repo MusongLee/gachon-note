@@ -41,6 +41,23 @@ input[type="search"] { padding: 6px 10px; border: 1px solid var(--edge); border-
 .library main { flex: 1; overflow-y: auto; padding: 14px 18px; }
 .library h2 { display: flex; gap: 10px; align-items: center; font-size: 18px; margin: 0 0 14px; }
 .library h2 button { font-size: 12px; font-weight: 400; }
+.card { position: relative; }
+.card .check { position: absolute; top: 14px; left: 14px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid #fff; background: rgba(15, 23, 42, .35); box-shadow: 0 0 0 1px rgba(15, 23, 42, .25); pointer-events: none; }
+.card.picked .check { background: var(--blue); }
+.card.picked .check::after { content: ''; position: absolute; left: 6px; top: 2px; width: 5px; height: 10px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.card.picked .open { outline: 2px solid var(--blue); outline-offset: -2px; }
+.library h2.selecting { flex-wrap: wrap; gap: 8px; font-size: 14px; }
+.library h2 .cancel { font-size: 22px; line-height: 1; padding: 2px 10px; }
+.library h2 .all { display: flex; align-items: center; gap: 6px; font-weight: 400; font-size: 13px; }
+.library h2 .all input { width: 20px; height: 20px; margin: 0; }
+.library h2 .count { font-weight: 600; }
+.library h2 .act { font-size: 13px; padding: 6px 12px; }
+.library h2 .act.danger { color: #c8322b; }
+.library h2 .act:disabled { color: var(--soft); }
+.checklist { display: flex; flex-direction: column; max-height: 50vh; overflow-y: auto; gap: 2px; }
+.checklist label { display: flex; align-items: flex-start; gap: 10px; padding: 8px 4px; }
+.dialog .checklist input { width: 20px; height: 20px; margin: 0; flex-shrink: 0; }
+.checklist small { display: block; font-size: 11px; color: var(--soft); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; }
 .card .open { display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 8px; text-align: left; }
 .card strong { overflow: hidden; text-overflow: ellipsis; }

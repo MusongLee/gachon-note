@@ -65,6 +65,15 @@ export const confirmDialog = (title, okLabel = 'Delete') => openDialog(title, nu
   { label: okLabel, class: 'primary', value: () => true }
 ]);
 
+export function checklist(title, rows, okLabel) {
+  const boxes = rows.map((row) => el('input', { type: 'checkbox', value: row.id }));
+  const list = el('div', { class: 'checklist' }, rows.map((row, i) => el('label', {}, boxes[i], el('span', {}, row.label, row.note ? el('small', {}, row.note) : ''))));
+  return openDialog(title, list, [
+    { label: 'Cancel', value: () => null },
+    { label: okLabel, class: 'primary', value: () => boxes.filter((b) => b.checked).map((b) => b.value) }
+  ]);
+}
+
 export const choose = (title, options) => openDialog(title, null, [
   ...options.map((o) => ({ label: o.label, value: () => o.value })),
   { label: 'Cancel', value: () => null }
