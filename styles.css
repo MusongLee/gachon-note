@@ -309,3 +309,5 @@ span.avatar { display: grid; place-items: center; background: var(--blue); color
 .card .meta .more .icon { width: 16px; height: 16px; }
 .card.picked .open { outline-offset: -1px; }
 .card .check { top: 10px; left: 10px; }
+.library .bar.sub button:not(.primary) { background: var(--tint); border-color: transparent; }
+.library .bar.sub button:not(.primary):active { background: var(--tab); }
