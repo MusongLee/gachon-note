@@ -12,7 +12,7 @@ console.cloud.google.com에서 새 프로젝트를 만듭니다. 학교 계정�
 
 "Google 인증 플랫폼"에서 앱 이름과 연락처를 입력하고 대상을 "외부"로 고릅니다. 데이터 액세스에는 `openid`, `email`, `profile`, `.../auth/drive.file`만 추가합니다. 테스트 상태에서는 테스트 사용자로 등록한 계정만 로그인할 수 있으니 처음에는 본인 학교 계정을 등록하고, 다른 학생에게 배포할 때 "앱 게시"를 누릅니다.
 
-클라이언트 메뉴에서 "웹 애플리케이션" 클라이언트를 만들고 승인된 JavaScript 원본에 `http://localhost:8000`과 배포 주소(`https://musonglee.github.io`)를 넣습니다. 발급된 클라이언트 ID를 `config.js`의 `clientId`에 붙여넣습니다. 클라이언트 보안 비밀번호는 필요 없으며 저장소에 올리지 않습니다.
+클라이언트 메뉴에서 "웹 애플리케이션" 클라이언트를 만들고 승인된 JavaScript 원본에 `http://localhost:8000`과 배포 주소(`https://gc-note.github.io`)를 넣습니다. 발급된 클라이언트 ID를 `config.js`의 `clientId`에 붙여넣습니다. 클라이언트 보안 비밀번호는 필요 없으며 저장소에 올리지 않습니다.
 
 ## GitHub Pages 배포
 
