@@ -230,6 +230,11 @@ button.primary:active { background: var(--deep); }
 .note textarea, .note input { width: 100%; padding: 8px 10px; border: 1px solid var(--edge); border-radius: 8px; font: inherit; font-size: 16px; -webkit-user-select: text; user-select: text; }
 .memo-note { background: #fff6cc; border-color: #ead77a; }
 .memo-note textarea { height: 120px; resize: none; background: transparent; border: 0; }
+.translate-note { width: min(300px, calc(100% - 16px)); }
+.translate-note p { margin: 0; -webkit-user-select: text; user-select: text; }
+.translate-note .original { font-size: 12px; color: var(--soft); max-height: 4.2em; overflow: hidden; }
+.translate-note .translation { font-size: 16px; line-height: 1.5; max-height: 40vh; overflow-y: auto; }
+.translate-note .translation.failed { color: #c8322b; font-size: 14px; }
 .note-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .note-actions .danger { margin-right: auto; color: #c8322b; }
 .note-error { margin: 0; color: #c8322b; font-size: 12px; }

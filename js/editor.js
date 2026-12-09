@@ -4,7 +4,7 @@ import * as pdf from './pdf.js';
 import { pagesOf, itemsOf, recordingsOf, newPage, pdfPages } from './model.js';
 import { drawItem, drawStroke, drawTemplate, textHeight, linkWidth, MARK_COLORS, FONT } from './render.js';
 import { display, displayPopup } from './display.js';
-import { memoPopup, linkPopup, webAddress } from './popups.js';
+import { memoPopup, linkPopup, translatePopup, webAddress } from './popups.js';
 import { search } from './search.js';
 import { pencilOnly, pencilSwitch } from './account.js';
 import { HOLD, recognize, snapEnabled, snapSwitch } from './shapesnap.js';
@@ -359,11 +359,18 @@ export function openEditor(root, docId, startPage) {
 
   function translateWords() {
     if (!words) return;
-    const text = pdftext.textOf(words.chars, words.from, words.to).slice(0, 4000);
+    const text = pdftext.textOf(words.chars, words.from, words.to).slice(0, 1500);
     const korean = (text.match(/[가-힣]/g)?.length ?? 0) > text.replace(/\s/g, '').length * 0.3;
-    const query = new URLSearchParams({ sl: 'auto', tl: korean ? 'en' : 'ko', text, op: 'translate' });
-    window.open(`https://translate.google.com/?${query}`, '_blank', 'noopener');
+    const target = korean ? 'en' : 'ko';
+    const slot = slotOf(words.page);
+    const [first] = pdftext.rects(words.chars, words.from, words.to);
     clearWords();
+    if (!slot || !first) return;
+    closeNote();
+    const query = new URLSearchParams({ sl: 'auto', tl: target, text, op: 'translate' });
+    note = translatePopup(stage, anchorOf(slot, (first.x0 + first.x1) / 2, first.y1 + 2), {
+      text, target, fallback: () => window.open(`https://translate.google.com/?${query}`, '_blank', 'noopener')
+    }, { closed: () => { note = null; } });
   }
 
   function markWords(tool) {

@@ -28,6 +28,41 @@ export function memoPopup(stage, anchor, text, { save, remove, closed }) {
   return { close };
 }
 
+export async function translateText(text, target) {
+  const query = new URLSearchParams({ client: 'gtx', sl: 'auto', tl: target, dt: 't', q: text });
+  const response = await fetch(`https://translate.googleapis.com/translate_a/single?${query}`, { referrerPolicy: 'no-referrer' });
+  if (!response.ok) throw new Error('Translation failed');
+  const data = await response.json();
+  const out = data?.[0]?.map((part) => part?.[0] ?? '').join('').trim();
+  if (!out) throw new Error('Translation failed');
+  return out;
+}
+
+export function translatePopup(stage, anchor, { text, target, fallback }, { closed }) {
+  const result = el('p', { class: 'translation' }, 'Translating');
+  const open = el('button', { onclick: () => { close(); fallback(); } }, 'Open in Google Translate');
+  const original = el('p', { class: 'original' }, text.length > 120 ? `${text.slice(0, 120)}\u2026` : text);
+  let alive = true;
+  const close = () => {
+    if (!alive) return;
+    alive = false;
+    node.remove();
+    closed();
+  };
+  const node = el('div', { class: 'note translate-note' }, original, result, el('div', { class: 'note-actions' }, open, el('button', { class: 'primary', onclick: close }, 'Done')));
+  place(stage, node, anchor);
+  translateText(text, target).then((out) => {
+    if (!alive) return;
+    result.textContent = out;
+    place(stage, node, anchor);
+  }, () => {
+    if (!alive) return;
+    result.textContent = 'Could not translate here';
+    result.classList.add('failed');
+  });
+  return { close };
+}
+
 export function webAddress(value) {
   const text = value.trim();
   if (!text || (/^[a-z][a-z0-9+.-]*:/i.test(text) && !/^https?:/i.test(text))) return null;
