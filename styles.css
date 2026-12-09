@@ -182,8 +182,7 @@ button.primary:active { background: var(--deep); }
 .side.right input { width: 100%; min-width: 0; padding: 7px 10px; border: 1px solid var(--edge); border-radius: 8px; font-size: 16px; -webkit-user-select: text; user-select: text; }
 .side.right p { margin: 4px; }
 .results { display: flex; flex-direction: column; gap: 4px; }
-.results button { display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; }
-.results small { color: var(--soft); }
+.results button { text-align: left; }
 .mark-row { display: flex; flex-direction: column; gap: 4px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .mark-row button { text-align: left; }
 .copy-bar { display: flex; align-items: center; gap: 4px; }

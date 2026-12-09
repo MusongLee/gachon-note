@@ -197,7 +197,7 @@ export function openEditor(root, docId, startPage) {
     MARKS.map(([id, label]) => el('button', { class: 'mark-choice', 'aria-label': label, title: label, onclick: () => markWords(id) }, icon(id))));
   const hint = el('div', { class: 'hint', hidden: true });
   const scroller = el('div', { class: 'scroller', role: 'scrollbar', 'aria-label': 'Scroll' }, icon('scroll-handle'));
-  const backButton = el('button', { class: 'go-back', hidden: true }, '← 원래 페이지로 돌아가기');
+  const backButton = el('button', { class: 'go-back', hidden: true });
   stage.append(options, pop, seekBar, ...handles, copyBar, hint, scroller, backButton, pageChip, jumper);
   let grab = null;
   scroller.addEventListener('pointerdown', (e) => {
@@ -432,6 +432,7 @@ export function openEditor(root, docId, startPage) {
     }
     const origin = slotOf(page.id);
     const from = { page: page.id, x: view.x + origin.x * view.s, y: view.y + origin.y * view.s, s: view.s };
+    backButton.textContent = `Back to p.${pageNumber(from.page)}`;
     goTo(item.to);
     backButton.hidden = false;
     clearTimeout(backTimer);
@@ -508,21 +509,15 @@ export function openEditor(root, docId, startPage) {
     if (!query) return;
     await search(pagesOf(docId), query, (result) => {
       found.pages.set(result.page, result);
-      const label = el('span', {}, `Page ${result.number} (${result.ranges.length} match${result.ranges.length > 1 ? 'es' : ''})`);
-      const count = el('small', {});
       list.append(el('button', {
         'data-result': result.page,
         onclick: (e) => {
-          const index = found.at?.page === result.page ? (found.at.index + 1) % result.ranges.length : 0;
-          found.at = { page: result.page, index };
-          for (const row of list.children) {
-            row.classList.toggle('on', row === e.currentTarget);
-            row.lastChild.textContent = '';
-          }
-          count.textContent = result.ranges.length > 1 ? `${index + 1} / ${result.ranges.length}` : '';
-          reveal(result, index);
+          if (found.at === result.page) return;
+          found.at = result.page;
+          for (const row of list.children) row.classList.toggle('on', row === e.currentTarget);
+          reveal(result);
         }
-      }, label, count));
+      }, `Page ${result.number} (${result.ranges.length} match${result.ranges.length > 1 ? 'es' : ''})`));
       draw();
     }, stale);
     if (stale()) return;
@@ -530,12 +525,12 @@ export function openEditor(root, docId, startPage) {
     status.hidden = list.childElementCount > 0;
   }
 
-  function reveal(result, index) {
+  function reveal(result) {
     const slot = slotOf(result.page);
     if (!slot) return;
     finishText();
     stopMomentum();
-    const [r] = pdftext.rects(result.chars, ...result.ranges[index]);
+    const [r] = pdftext.rects(result.chars, ...result.ranges[0]);
     const left = view.x + (slot.x + r.x0) * view.s;
     const end = view.x + (slot.x + r.x1) * view.s;
     if (left < 0 || end > stage.clientWidth) view.x = stage.clientWidth / 2 - (slot.x + (r.x0 + r.x1) / 2) * view.s;
@@ -1184,7 +1179,7 @@ export function openEditor(root, docId, startPage) {
     for (const slot of found ? visibleSlots() : []) {
       const result = found.pages.get(slot.page.id);
       result?.ranges.forEach((range, i) => {
-        const current = found.at?.page === slot.page.id && found.at.index === i;
+        const current = found.at === slot.page.id && i === 0;
         ctx.fillStyle = current ? 'rgba(255, 183, 0, .6)' : 'rgba(255, 236, 61, .38)';
         for (const r of pdftext.rects(result.chars, ...range)) ctx.fillRect(slot.x + r.x0, slot.y + r.y0, r.x1 - r.x0, r.y1 - r.y0);
       });
