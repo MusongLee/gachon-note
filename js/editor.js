@@ -179,6 +179,7 @@ export function openEditor(root, docId, startPage) {
       bare('back', 'My Files', () => { location.hash = ''; }),
       title,
       bare('rename', 'Rename', rename),
+      isBoard ? null : bare('pages', 'Page Thumbnails', () => togglePanel('pages')),
       syncBadge(signal),
       el('span', { class: 'spacer' }),
       undoButton, redoButton,
@@ -766,6 +767,11 @@ export function openEditor(root, docId, startPage) {
     popOpen = false;
     placing = null;
     closeNote();
+    if (mode !== 'annotate') {
+      finishText();
+      prefs.tool = null;
+      savePrefs();
+    }
     for (const button of pills.children) button.classList.toggle('on', button.dataset.mode === mode);
     toolbar.hidden = mode !== 'annotate';
     pageTools.hidden = mode !== 'page';
