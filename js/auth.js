@@ -55,6 +55,31 @@ export async function signIn() {
   return profile();
 }
 
+export const stale = () => {
+  const t = read(TOKEN);
+  return Boolean(profile() && (!t || t.expires < Date.now() + 5 * 60000));
+};
+
+let renewing = null;
+export function renew() {
+  renewing ??= (async () => {
+    await loadGoogle();
+    const known = profile();
+    const response = await new Promise((resolve, reject) => {
+      google.accounts.oauth2.initTokenClient({
+        client_id: config.clientId,
+        scope: SCOPE,
+        login_hint: known.email,
+        callback: (r) => (r.error ? reject(new Error(r.error)) : resolve(r)),
+        error_callback: (e) => reject(new Error(e.type || 'renew failed'))
+      }).requestAccessToken({ prompt: 'none' });
+    });
+    if (!response.access_token || !response.scope?.includes('drive.file')) throw new Error('renew failed');
+    localStorage.setItem(TOKEN, JSON.stringify({ value: response.access_token, expires: Date.now() + response.expires_in * 1000 }));
+  })().finally(() => { renewing = null; });
+  return renewing;
+}
+
 export async function completeProfile() {
   const known = profile();
   const value = token();

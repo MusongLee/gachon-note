@@ -1,6 +1,6 @@
 import * as store from './store.js';
 import * as drive from './drive.js';
-import { token, configured } from './auth.js';
+import { token, configured, stale, renew } from './auth.js';
 
 const OVERLAP = 120000;
 const CHUNK = 1500000;
@@ -10,6 +10,7 @@ let again = false;
 let active = false;
 let status = 'local';
 let quietUntil = 0;
+let lastRenew = 0;
 let heldSince = 0;
 const statusListeners = new Set();
 
@@ -65,6 +66,10 @@ async function tick() {
   again = false;
   let delay = 2500;
   try {
+    if (navigator.onLine && configured() && stale() && Date.now() - lastRenew > 60000) {
+      lastRenew = Date.now();
+      await Promise.race([renew(), new Promise((_, no) => setTimeout(no, 8000))]).catch(() => {});
+    }
     if (!navigator.onLine) setStatus('offline');
     else if (!token()) setStatus('expired');
     else {
