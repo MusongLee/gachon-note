@@ -208,16 +208,54 @@ function drawShape(ctx, { shape, x1, y1, x2, y2, size, color }) {
 }
 
 const icons = new Map();
-function drawAudio(ctx, item, onLoad, playing) {
-  const name = playing ? 'pause-box' : 'play-box';
+function drawIcon(ctx, item, onLoad, name) {
   if (!icons.has(name)) icons.set(name, Object.assign(new Image(), { src: `icons/ui/${name}.png` }));
   const img = icons.get(name);
   if (img.complete && img.naturalWidth) ctx.drawImage(img, item.x, item.y, item.w, item.h);
   else if (onLoad) img.addEventListener('load', onLoad, { once: true });
 }
 
-export function drawItem(ctx, item, onLoad, playing) {
-  if (item.type === 'audio') drawAudio(ctx, item, onLoad, playing);
+export const MARK_COLORS = { hl: '#e5ff00', ul: '#ef4444', st: '#ef4444' };
+
+function drawMark(ctx, { style, rects }) {
+  ctx.save();
+  ctx.fillStyle = MARK_COLORS[style];
+  if (style === 'hl') ctx.globalAlpha *= 0.42;
+  for (const [x0, y0, x1, y1] of rects) {
+    const h = y1 - y0;
+    const line = Math.max(1, h * 0.09);
+    if (style === 'hl') ctx.fillRect(x0, y0, x1 - x0, h);
+    else ctx.fillRect(x0, style === 'ul' ? y1 - line : y0 + h * 0.56 - line / 2, x1 - x0, line);
+  }
+  ctx.restore();
+}
+
+const LINK_FONT = `600 12px ${FONT}`;
+export function linkWidth(label) {
+  measurer.font = LINK_FONT;
+  return Math.ceil(measurer.measureText(label).width) + 16;
+}
+
+function drawLink(ctx, { x, y, h }, label) {
+  ctx.save();
+  ctx.fillStyle = '#1668d9';
+  ctx.beginPath();
+  const w = linkWidth(label);
+  if (ctx.roundRect) ctx.roundRect(x, y, w, h, h / 2);
+  else ctx.rect(x, y, w, h);
+  ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.font = LINK_FONT;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, x + 8, y + h / 2 + 0.5);
+  ctx.restore();
+}
+
+export function drawItem(ctx, item, onLoad, playing, label) {
+  if (item.type === 'audio') drawIcon(ctx, item, onLoad, playing ? 'pause-box' : 'play-box');
+  else if (item.type === 'memo') drawIcon(ctx, item, onLoad, 'memo');
+  else if (item.type === 'mark') drawMark(ctx, item);
+  else if (item.type === 'link') drawLink(ctx, item, label ?? '↗');
   else if (item.type === 'stroke') drawStroke(ctx, item);
   else if (item.type === 'shape') drawShape(ctx, item);
   else if (item.type === 'text') {

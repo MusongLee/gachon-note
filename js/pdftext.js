@@ -1,6 +1,8 @@
 import { load } from './pdf.js';
 
 const cache = new Map();
+const done = new Map();
+export const ready = (blobId, number) => done.get(`${blobId}:${number}`) ?? null;
 const measure = document.createElement('canvas').getContext('2d');
 const segmenter = Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'word' }) : null;
 
@@ -8,7 +10,7 @@ export function pageText(blobId, number) {
   const key = `${blobId}:${number}`;
   if (!cache.has(key)) {
     const promise = extract(blobId, number);
-    promise.catch(() => cache.delete(key));
+    promise.then((chars) => done.set(key, chars), () => cache.delete(key));
     cache.set(key, promise);
   }
   return cache.get(key);

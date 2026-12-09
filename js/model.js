@@ -56,11 +56,12 @@ export async function duplicateDoc(docId) {
     recordings.set(rec.id, uid());
     records.push({ ...rec, id: recordings.get(rec.id), doc: id });
   }
+  const pageIds = new Map(pagesOf(docId).map((p) => [p.id, uid()]));
   for (const page of pagesOf(docId)) {
-    const pageId = uid();
+    const pageId = pageIds.get(page.id);
     records.push({ ...page, id: pageId, doc: id });
     for (const item of itemsOf(page.id)) {
-      records.push({ ...item, id: uid(), doc: id, page: pageId, ...(item.rec && { rec: recordings.get(item.rec) ?? item.rec }) });
+      records.push({ ...item, id: uid(), doc: id, page: pageId, ...(item.rec && { rec: recordings.get(item.rec) ?? item.rec }), ...(item.to && { to: pageIds.get(item.to) ?? item.to }) });
     }
   }
   await store.put(records);

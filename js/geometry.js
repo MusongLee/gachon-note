@@ -47,6 +47,7 @@ export function outline(item) {
     }
     return [[x1, y1], [x2, y2]];
   }
+  if (item.type === 'mark') return item.rects.flatMap(([x0, y0, x1, y1]) => [[x0, y0], [x1, y1]]);
   const { x, y, w, h } = item;
   return [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]];
 }
@@ -66,7 +67,10 @@ export function bounds(items) {
 }
 
 export function hits(item, x, y, radius) {
-  if (item.type === 'image' || item.type === 'text' || item.type === 'audio') {
+  if (item.type === 'mark') {
+    return item.rects.some(([x0, y0, x1, y1]) => x >= x0 - radius && x <= x1 + radius && y >= y0 - radius && y <= y1 + radius);
+  }
+  if (['image', 'text', 'audio', 'memo', 'link'].includes(item.type)) {
     return x >= item.x - radius && x <= item.x + item.w + radius && y >= item.y - radius && y <= item.y + item.h + radius;
   }
   const points = outline(item);
@@ -80,7 +84,8 @@ export function transform(item, fx, fy, scale) {
   if (out.type === 'stroke') out.pts = out.pts.map(([x, y, p]) => [fx(x), fy(y), p]);
   else if (out.type === 'shape') {
     Object.assign(out, { x1: fx(out.x1), y1: fy(out.y1), x2: fx(out.x2), y2: fy(out.y2) });
-  } else {
+  } else if (out.type === 'mark') out.rects = out.rects.map(([x0, y0, x1, y1]) => [fx(x0), fy(y0), fx(x1), fy(y1)]);
+  else {
     Object.assign(out, { x: fx(out.x), y: fy(out.y), w: out.w * scale, h: out.h * scale });
     if (out.type === 'text') out.size *= scale;
   }
