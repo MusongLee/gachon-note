@@ -1,5 +1,4 @@
 import * as sync from './sync.js';
-import { smoothingControl } from './smooth.js';
 import { el, icon, toast, confirmDialog } from './util.js';
 
 const PENCIL = 'gn.pencilOnly';
@@ -46,8 +45,6 @@ function openMenu(anchor, user, onSignOut) {
     el('a', { href: FEEDBACK, target: '_blank', rel: 'noopener noreferrer', onclick: () => setTimeout(close) }, 'Open Chat'),
     el('button', { onclick: then(copyFeedback) }, 'Copy Link'));
   const menu = el('div', { class: 'menu account-menu' },
-    smoothingControl(),
-    pencilSwitch(),
     el('button', { disabled: Boolean(user.local), onclick: then(clearCache) }, 'Clear Local Cache'),
     el('button', {
       'aria-expanded': 'false',
