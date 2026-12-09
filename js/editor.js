@@ -12,7 +12,7 @@ import { smoothStroke, smoothingControl } from './smooth.js';
 import { bounds, hits, densify, dist, transform, cluster } from './geometry.js';
 import { createRecorder, createPlayer } from './audio.js';
 import { exportDoc, exportImage, pageCanvas } from './export.js';
-import { el, uid, toast, ask, confirmDialog, choose, pickFile, debounce, icon, tinted, dropdown, popover, download } from './util.js';
+import { el, uid, toast, ask, confirmDialog, pickFile, debounce, icon, tinted, dropdown, popover, download } from './util.js';
 import { syncBadge } from './status.js';
 import { configured, stale, renew } from './auth.js';
 import * as pdftext from './pdftext.js';
@@ -196,7 +196,7 @@ export function openEditor(root, docId, startPage) {
       iconButton('photo', 'Photo', addImage),
       recordButton,
       iconButton('recordings', 'Recordings', () => togglePanel('recordings')),
-      iconButton('share', 'Export', exportMenu),
+      iconButton('share', 'Export', (e) => exportMenu(e.currentTarget)),
       iconButton('settings', 'Settings', (e) => popover(e.currentTarget, 'settings-menu', smoothingControl(), snapSwitch(), pencilSwitch()))),
     modes,
     el('div', { class: 'bar sub tool-bar' }, toolbar, pageTools),
@@ -2220,8 +2220,8 @@ export function openEditor(root, docId, startPage) {
       el('div', { class: 'menu-row' }, button('Move earlier', () => movePage(-1), at <= 0), button('Move later', () => movePage(1), at >= pages.length - 1)));
   }
 
-  async function exportMenu() {
-    const action = await choose('Export', [
+  async function exportMenu(anchor) {
+    const action = await dropdown(anchor, [
       { label: 'Whole PDF', value: 'pdf' },
       { label: 'Current page (PNG)', value: 'png' }
     ]);
