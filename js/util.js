@@ -1,5 +1,6 @@
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
 
+export const tinted = (name) => el('span', { class: 'tint', style: `--m: url(icons/ui/${name}-fill.png)` }, icon(name));
 export const icon = (name) => el('img', { src: `icons/ui/${name}.png`, alt: '', class: 'icon', draggable: 'false' });
 
 export function el(tag, props = {}, ...children) {

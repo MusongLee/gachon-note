@@ -12,13 +12,14 @@ import { smoothStroke, smoothingControl } from './smooth.js';
 import { bounds, hits, densify, dist, transform, cluster } from './geometry.js';
 import { createRecorder, createPlayer } from './audio.js';
 import { exportDoc, exportImage, pageCanvas } from './export.js';
-import { el, uid, toast, ask, confirmDialog, choose, pickFile, debounce, icon, dropdown, popover, download } from './util.js';
+import { el, uid, toast, ask, confirmDialog, choose, pickFile, debounce, icon, tinted, dropdown, popover, download } from './util.js';
 import { syncBadge } from './status.js';
 import * as pdftext from './pdftext.js';
 import { tabStrip, rememberPage } from './tabs.js';
 
 const TOOLS = [['pen', 'Pen'], ['hl', 'Highlighter'], ['eraser', 'Eraser'], ['shape', 'Shapes'], ['text', 'Text Box']];
 const COLORS = ['#111827', '#dc2626', '#2563eb', '#16a34a', '#9333ea', '#ea580c', '#facc15', '#ffffff'];
+const TINTED = { pen: 'color', hl: 'hlColor', 'mark-hl': 'markColor' };
 const PAGE_GAP = 18;
 const MARGIN = 12;
 const FIT_GAP = 28;
@@ -137,7 +138,7 @@ export function openEditor(root, docId, startPage) {
     title: label,
     onpointerdown: (e) => { buttonPointer = e.pointerType; },
     onclick: () => setTool(id)
-  }, icon(id));
+  }, TINTED[id] ? tinted(id) : icon(id));
   const placeButton = (kind, label) => el('button', { class: 'iconic', 'data-place': kind, 'aria-label': label, title: label, onclick: () => setPlacing(kind) }, icon(kind));
   const toolbar = el('div', { class: 'tools' },
     TOOLS.map(toolButton),
@@ -1455,6 +1456,8 @@ export function openEditor(root, docId, startPage) {
       const on = button.dataset.tool === tool;
       button.classList.toggle('on', on);
       button.setAttribute('aria-pressed', String(on));
+      const key = TINTED[button.dataset.tool];
+      if (key) button.firstChild.style.setProperty('--c', prefs[key]);
     }
     for (const button of editor.querySelectorAll('[data-place]')) {
       const on = button.dataset.place === placing;
