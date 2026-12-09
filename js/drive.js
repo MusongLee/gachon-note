@@ -38,14 +38,20 @@ export async function list(q) {
 
 let folderId;
 export const resetFolder = () => { folderId = null; };
+const FOLDER = 'G-Note';
+const OLD_FOLDER = 'GachonNote';
+const send = (url, method, body) => call(url, {
+  method,
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body)
+}).then((r) => r.json());
 async function folder() {
   if (folderId) return folderId;
-  const found = await list(`name = 'GachonNote' and mimeType = '${FOLDER_TYPE}'`);
-  folderId = found[0]?.id ?? (await call(API, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: 'GachonNote', mimeType: FOLDER_TYPE })
-  }).then((r) => r.json())).id;
+  const found = await list(`(name = '${FOLDER}' or name = '${OLD_FOLDER}') and mimeType = '${FOLDER_TYPE}'`);
+  const current = found.find((f) => f.name === FOLDER);
+  if (current) folderId = current.id;
+  else if (found[0]) folderId = (await send(`${API}/${found[0].id}`, 'PATCH', { name: FOLDER })).id;
+  else folderId = (await send(API, 'POST', { name: FOLDER, mimeType: FOLDER_TYPE })).id;
   return folderId;
 }
 
