@@ -160,6 +160,20 @@ async function purge() {
   await store.setMeta('purge', []);
 }
 
+export async function freeSpace() {
+  if (!active || !navigator.onLine || !token()) throw new Error('Connect to Google Drive first');
+  const stored = new Set((await drive.list("name contains 'gnblob-'")).map((f) => f.name));
+  const result = { bytes: 0, count: 0, kept: 0 };
+  for (const entry of await store.blobEntries()) {
+    if (entry.uploaded && stored.has(`gnblob-${entry.id}`)) {
+      await store.deleteBlob(entry.id);
+      result.bytes += entry.blob.size;
+      result.count++;
+    } else result.kept++;
+  }
+  return result;
+}
+
 const inflight = new Map();
 export function getBlob(id) {
   if (!inflight.has(id)) {

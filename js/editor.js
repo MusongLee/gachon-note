@@ -6,6 +6,7 @@ import { drawItem, drawStroke, drawTemplate, textHeight, linkWidth, MARK_COLORS,
 import { display, displayPopup } from './display.js';
 import { memoPopup, linkPopup, webAddress } from './popups.js';
 import { search } from './search.js';
+import { pencilOnly } from './account.js';
 import { bounds, hits, densify, dist, transform, cluster } from './geometry.js';
 import { createRecorder, createPlayer } from './audio.js';
 import { exportDoc, exportImage, pageCanvas } from './export.js';
@@ -1690,6 +1691,10 @@ export function openEditor(root, docId, startPage) {
       return;
     }
     if (e.button !== 0 && e.button !== 5 && e.pointerType !== 'pen') return;
+    if (touch && pencilOnly()) {
+      startPan(e, false);
+      return;
+    }
     const eraserButton = (e.buttons & 32) !== 0 || e.button === 5;
     const tool = eraserButton ? 'eraser' : prefs.tool;
     if (!eraserButton && placing) {

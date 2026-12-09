@@ -43,6 +43,13 @@ async function enter(next) {
   navigator.storage?.persist?.();
   if (next.local) localStorage.setItem('gn.trial', '1');
   else sync.start();
+  if (!next.local) {
+    auth.completeProfile().then((full) => {
+      if (!full?.picture || user !== next || next.picture) return;
+      user = full;
+      if (!location.hash) route();
+    }).catch(() => {});
+  }
   const last = localStorage.getItem('gn.last');
   if (!location.hash && last && store.get(last) && !store.get(last).trashed) history.replaceState(null, '', `#doc/${last}`);
   route();
@@ -62,8 +69,9 @@ function leave() {
 }
 
 function showLogin() {
+  const google = auth.configured();
   const button = el('button', {
-    class: 'primary',
+    class: google ? 'google' : 'primary',
     onclick: async () => {
       if (!auth.configured()) {
         await enter({ email: 'local', name: 'Trial mode', local: true });
@@ -77,7 +85,7 @@ function showLogin() {
         button.disabled = false;
       }
     }
-  }, auth.configured() ? 'Sign in with your Gachon Google account' : 'Start in trial mode');
+  }, google ? [el('img', { src: 'icons/google-g.svg', alt: '' }), el('span', {}, 'Sign in with Google')] : 'Start in trial mode');
   root.replaceChildren(el('div', { class: 'login' },
     el('h1', {}, el('img', { src: 'icons/logo.png', alt: 'G-Note', class: 'login-logo' })),
     el('p', {}, auth.configured()

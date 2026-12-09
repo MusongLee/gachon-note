@@ -3,6 +3,7 @@ import * as model from './model.js';
 import { exportDoc, pageCanvas } from './export.js';
 import { el, ask, confirmDialog, pickFile, toast, debounce, uid, icon, dropdown } from './util.js';
 import { syncBadge } from './status.js';
+import { accountBar } from './account.js';
 
 const TYPES = { notebook: 'PDF', whiteboard: 'Whiteboard', text: 'Text' };
 const SORTS = { created: 'Date Created', name: 'Name', opened: 'Last Opened' };
@@ -17,6 +18,7 @@ export function openLibrary(root, user, onSignOut) {
   const abort = new AbortController();
   const grid = el('div', { class: 'grid' });
   const nav = el('nav', { class: 'side' });
+  const account = accountBar(user, onSignOut);
   const heading = el('h2');
   const search = el('input', {
     type: 'search', placeholder: 'Search titles, text boxes and PDF text', value: state.query,
@@ -119,12 +121,24 @@ export function openLibrary(root, user, onSignOut) {
     const key = `${page.id}:${page.u}:${items.length}:${items.reduce((m, i) => Math.max(m, i.u), 0)}`;
     if (covers.has(key)) box.append(covers.get(key));
     else {
-      pageCanvas(page, 0.35).then(({ canvas }) => {
-        covers.set(key, canvas);
-        box.replaceChildren(canvas);
+      drawCover(page, items).then((node) => {
+        covers.set(key, node);
+        box.replaceChildren(node);
       }).catch(() => {});
     }
     return box;
+  }
+
+  async function drawCover(page, items) {
+    const needed = [page.bg?.blob, ...items.map((i) => i.type === 'image' && i.blob)].filter(Boolean);
+    const local = await Promise.all(needed.map(store.localBlob));
+    if (local.some((entry) => !entry)) {
+      const saved = await store.getMeta(`cover:${page.id}`);
+      if (saved) return el('img', { src: saved, alt: '' });
+    }
+    const { canvas } = await pageCanvas(page, 0.35);
+    if (needed.length) store.setMeta(`cover:${page.id}`, canvas.toDataURL('image/jpeg', 0.8)).catch(() => {});
+    return canvas;
   }
 
   function render() {
@@ -158,7 +172,8 @@ export function openLibrary(root, user, onSignOut) {
       el('div', { class: 'side-head' },
         el('span', {}, 'Folders'),
         el('button', { class: 'chevron', 'aria-label': 'New folder', title: 'New folder', onclick: newFolder }, icon('add'))),
-      ...folders.map(folderRow));
+      ...folders.map(folderRow),
+      account);
 
     const query = state.query.trim().toLowerCase();
     const opened = openedTimes();
@@ -197,10 +212,7 @@ export function openLibrary(root, user, onSignOut) {
     el('header', { class: 'bar' },
       el('img', { class: 'brand', src: 'icons/logo.png', alt: 'G-Note' }),
       search,
-      syncBadge(abort.signal),
-      el('span', { class: 'spacer' }),
-      el('span', { class: 'muted' }, user.name),
-      el('button', { onclick: onSignOut }, user.local ? 'Exit' : 'Sign out')),
+      syncBadge(abort.signal)),
     el('div', { class: 'bar sub' },
       el('button', { class: 'primary', onclick: () => create('notebook') }, icon('new'), 'New PDF'),
       el('button', { onclick: importFiles }, icon('import'), 'Import PDF'),

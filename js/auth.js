@@ -52,7 +52,17 @@ export async function signIn() {
     value: response.access_token,
     expires: Date.now() + response.expires_in * 1000
   }));
-  localStorage.setItem(PROFILE, JSON.stringify({ email: info.email, name: info.name }));
+  localStorage.setItem(PROFILE, JSON.stringify({ email: info.email, name: info.name, picture: info.picture }));
+  return profile();
+}
+
+export async function completeProfile() {
+  const known = profile();
+  const value = token();
+  if (!known || known.picture || !value) return known;
+  const info = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: `Bearer ${value}` } }).then((r) => (r.ok ? r.json() : {}));
+  if (info.email !== known.email || !info.picture) return known;
+  localStorage.setItem(PROFILE, JSON.stringify({ ...known, picture: info.picture }));
   return profile();
 }
 
