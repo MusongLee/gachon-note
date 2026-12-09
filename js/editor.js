@@ -14,6 +14,7 @@ import { createRecorder, createPlayer } from './audio.js';
 import { exportDoc, exportImage, pageCanvas } from './export.js';
 import { el, uid, toast, ask, confirmDialog, choose, pickFile, debounce, icon, tinted, dropdown, popover, download } from './util.js';
 import { syncBadge } from './status.js';
+import { configured, stale, renew } from './auth.js';
 import * as pdftext from './pdftext.js';
 import { tabStrip, rememberPage } from './tabs.js';
 
@@ -2359,6 +2360,10 @@ export function openEditor(root, docId, startPage) {
       banner('Recording stopped');
       await active.stop();
       refreshPanel();
+      if (configured() && stale()) {
+        try { await Promise.race([renew(), new Promise((_, no) => setTimeout(no, 8000))]); } catch { toast('Recording saved. Tap Reconnect to sync it'); }
+      }
+      sync.poke();
       return;
     }
     startingRecorder = true;
