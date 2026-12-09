@@ -5,6 +5,8 @@ import { uid } from './util.js';
 const SEGMENT = 5 * 60 * 1000;
 const SAVE_EVERY = 5000;
 const DRAFT = 'draft:';
+const STALL = 4000;
+const REOPEN = 3000;
 
 function hold(id) {
   let release = () => {};
@@ -13,7 +15,7 @@ function hold(id) {
 }
 
 async function keep({ id, doc, start, dur, blob }) {
-  if (!store.get(id)) await store.put([{ id, kind: 'rec', doc, blob: await store.addBlob(blob), start, dur }]);
+  if (blob.size && !store.get(id)) await store.put([{ id, kind: 'rec', doc, blob: await store.addBlob(blob), start, dur }]);
   await store.deleteMeta(DRAFT + id);
 }
 
@@ -31,56 +33,135 @@ export async function recoverRecordings() {
   return count;
 }
 
-export async function createRecorder(docId) {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  const mimeType = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find((t) => MediaRecorder.isTypeSupported(t));
+export async function createRecorder(docId, onPause = () => {}) {
+  const ios = 'standalone' in navigator;
+  let stream;
   let recorder;
+  let segment;
   let rotate;
   let saving = Promise.resolve();
+  let total = 0;
+  let paused = false;
+  let resuming = false;
+  let ended = false;
+  let opened = 0;
+  let stalls = 0;
+
+  const live = () => {
+    const [track] = stream.getAudioTracks();
+    return track.readyState === 'live' && !track.muted;
+  };
+  const release = () => stream.getTracks().forEach((t) => { t.onmute = t.onunmute = t.onended = null; t.stop(); });
+  const open = async () => {
+    opened = Date.now();
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const [track] = stream.getAudioTracks();
+    track.onmute = track.onended = () => pause();
+    track.onunmute = () => resume();
+  };
+  await open();
+  const mimeType = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find((t) => MediaRecorder.isTypeSupported(t));
 
   const begin = () => {
     const chunks = [];
     const id = uid();
     const start = Date.now();
-    const release = hold(id);
+    const unlock = hold(id);
+    const own = { start, last: start, end: null };
     let saved = start;
     let writing = Promise.resolve();
+    segment = own;
     recorder = new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 64000 });
     const current = recorder;
-    const snapshot = () => ({ id, doc: docId, start, dur: (Date.now() - start) / 1000, blob: new Blob(chunks, { type: current.mimeType }) });
+    const snapshot = () => ({ id, doc: docId, start, dur: ((own.end ?? Date.now()) - start) / 1000, blob: new Blob(chunks, { type: current.mimeType }) });
+    own.draft = () => {
+      const draft = snapshot();
+      if (draft.blob.size) writing = writing.then(() => store.setMeta(DRAFT + id, draft)).catch(() => {});
+    };
     current.ondataavailable = (e) => {
       if (!e.data.size) return;
       chunks.push(e.data);
+      own.last = Date.now();
       if (current.state !== 'recording' || (Date.now() - saved < SAVE_EVERY && !document.hidden)) return;
       saved = Date.now();
-      const draft = snapshot();
-      writing = writing.then(() => store.setMeta(DRAFT + id, draft)).catch(() => {});
+      own.draft();
     };
     saving = Promise.all([saving, new Promise((resolve) => {
       current.onstop = async () => {
         const last = snapshot();
         await writing;
         await keep(last);
-        release();
+        unlock();
         resolve();
       };
     })]);
     recorder.start(1000);
-    rotate = setTimeout(() => { current.stop(); begin(); }, SEGMENT);
+    rotate = setTimeout(() => { finish(Date.now()); begin(); }, SEGMENT);
   };
+
+  const finish = (at) => {
+    clearTimeout(rotate);
+    segment.end = at;
+    total += at - segment.start;
+    segment.draft();
+    if (recorder.state !== 'inactive') recorder.stop();
+  };
+
+  function pause() {
+    if (paused || ended || !segment) return;
+    paused = true;
+    finish(Math.min(Date.now(), segment.last + 1000));
+    onPause(true);
+  }
+
+  async function resume() {
+    if (!paused || resuming || ended || document.hidden) return;
+    resuming = true;
+    try {
+      if (!live() && Date.now() - opened > REOPEN) {
+        release();
+        await open();
+        if (ended) release();
+      }
+      if (!ended && live()) {
+        paused = false;
+        stalls = 0;
+        begin();
+        onPause(false);
+      }
+    } catch (error) {
+      console.warn(error);
+    }
+    resuming = false;
+  }
+
   begin();
 
-  const flush = () => { if (document.hidden && recorder.state === 'recording') recorder.requestData(); };
-  document.addEventListener('visibilitychange', flush);
+  const watch = setInterval(() => {
+    if (paused || document.hidden || (live() && Date.now() - segment.last < STALL)) stalls = 0;
+    else if (++stalls > 1) pause();
+  }, 1000);
+  const visibility = () => {
+    if (!document.hidden) resume();
+    else if (ios) pause();
+    else if (recorder.state === 'recording') recorder.requestData();
+  };
+  document.addEventListener('visibilitychange', visibility);
+  addEventListener('focus', resume);
+  addEventListener('pointerdown', resume, true);
 
   return {
-    startedAt: Date.now(),
+    get paused() { return paused; },
+    get elapsed() { return (total + (paused ? 0 : Date.now() - segment.start)) / 1000; },
     async stop() {
-      document.removeEventListener('visibilitychange', flush);
-      clearTimeout(rotate);
-      if (recorder.state !== 'inactive') recorder.stop();
+      ended = true;
+      clearInterval(watch);
+      document.removeEventListener('visibilitychange', visibility);
+      removeEventListener('focus', resume);
+      removeEventListener('pointerdown', resume, true);
+      if (!paused) finish(Date.now());
       await saving;
-      stream.getTracks().forEach((t) => t.stop());
+      release();
     }
   };
 }

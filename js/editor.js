@@ -1566,7 +1566,11 @@ export function openEditor(root, docId, startPage) {
     startingRecorder = true;
     try {
       player.stop();
-      const created = await createRecorder(docId);
+      const created = await createRecorder(docId, (paused) => {
+        if (!recorder) return;
+        toast(paused ? 'Recording paused by the system' : 'Recording resumed. The gap was not recorded');
+        refreshPanel();
+      });
       if (signal.aborted) await created.stop();
       else {
         recorder = created;
@@ -1581,7 +1585,7 @@ export function openEditor(root, docId, startPage) {
     startingRecorder = false;
   }
   const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
-  const elapsed = () => `Recording ${clock((Date.now() - recorder.startedAt) / 1000)}`;
+  const elapsed = () => `${recorder.paused ? 'Paused' : 'Recording'} ${clock(recorder.elapsed)}`;
   const ticker = setInterval(() => {
     const row = recorder && side.querySelector('.rec-live');
     if (row) row.textContent = elapsed();
