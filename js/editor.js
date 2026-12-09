@@ -26,7 +26,7 @@ const GROUP_GAP = 12;
 const ERASERS = [[6, 'Small', 12], [12, 'Medium', 20], [24, 'Large', 30]];
 const AUDIO = { size: 36, min: 24, max: 72 };
 const MARKS = [['mark-hl', 'Highlight text'], ['mark-ul', 'Underline text'], ['mark-st', 'Strikethrough text']];
-const MEMO = 30;
+const MEMO = 23;
 const MARKER_COLORS = ['#e5ff00', '#4ade80', '#60a5fa', '#f472b6', '#fb923c', '#c084fc'];
 const LINK_HEIGHT = 22;
 const FIXED = ['image', 'audio', 'mark', 'memo', 'link'];
@@ -347,7 +347,7 @@ export function openEditor(root, docId, startPage) {
     const middle = (top + bottom) / 2;
     const row = words.chars.filter((c) => c.ch.trim() && c.y0 < middle && c.y1 > middle);
     const edge = Math.min(mark.rects[0][0], ...row.map((c) => c.x0));
-    const side = Math.max(18, Math.min(MEMO, edge - 4));
+    const side = Math.max(14, Math.min(MEMO, edge - 4));
     const { h } = slotOf(words.page).page;
     const x = Math.max(2, edge - side - 4);
     let y = Math.max(0, Math.min(h - side, middle - side / 2));
@@ -1660,31 +1660,47 @@ export function openEditor(root, docId, startPage) {
       type: 'text', x: round(x), y: round(y), w: isBoard ? 260 : Math.max(80, Math.min(260, slot.page.w - x - 8)),
       h: 0, text: '', color: prefs.color, size: 10 + prefs.size * 3
     }, slot.page.id);
-    const area = el('textarea', { class: 'text-input' });
+    const area = el('textarea', { class: 'text-input', rows: 1 });
     area.value = item.text;
+    const widest = isBoard ? 260 : Math.max(80, Math.min(260, slot.page.w - item.x - 8));
+    const fitWidth = () => fitText(area.value, item.size, Math.max(widest, item.w));
+    const resize = () => {
+      const w = fitWidth();
+      area.style.width = `${w * view.s}px`;
+      area.style.height = `${Math.max(textHeight(area.value, w, item.size), item.size * 1.35) * view.s}px`;
+    };
     Object.assign(area.style, {
       left: `${view.x + (slot.x + item.x) * view.s}px`,
       top: `${view.y + (slot.y + item.y) * view.s}px`,
-      width: `${item.w * view.s}px`,
-      height: `${Math.max(item.h, item.size * 3) * view.s}px`,
       font: `${item.size * view.s}px/1.35 ${FONT}`,
       color: item.color
     });
+    resize();
+    area.addEventListener('input', resize);
     area.addEventListener('blur', finishText);
     area.addEventListener('keydown', (e) => { if (e.key === 'Escape') finishText(); });
     stage.append(area);
-    textEditor = { id: item.id, item, area };
+    textEditor = { id: item.id, item, area, slot };
     area.focus();
     draw();
   }
 
+  function fitText(text, size, max) {
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.font = `${size}px ${FONT}`;
+    const widest = Math.max(0, ...text.split('\n').map((line) => ctx.measureText(line).width));
+    const pad = size * 0.8;
+    return Math.min(max, Math.max(size * 1.6, Math.ceil(widest + pad)));
+  }
+
   function finishText() {
     if (!textEditor) return;
-    const { item, area } = textEditor;
+    const { item, area, slot } = textEditor;
     textEditor = null;
     const text = area.value.trimEnd();
     area.remove();
-    if (text && text !== item.text) commit([{ ...item, text, h: textHeight(text, item.w, item.size) }]);
+    const w = fitText(text, item.size, Math.max(item.w, isBoard ? 260 : Math.max(80, Math.min(260, slot.page.w - item.x - 8))));
+    if (text && text !== item.text) commit([{ ...item, text, w, h: textHeight(text, w, item.size) }]);
     else if (!text && store.get(item.id)) commit([tombstone(item.id)]);
     draw();
   }
@@ -2296,6 +2312,15 @@ export function openEditor(root, docId, startPage) {
     }
   }
 
+  let bannerTimer = 0;
+  function banner(text) {
+    stage.querySelector('.rec-banner')?.remove();
+    clearTimeout(bannerTimer);
+    const node = el('div', { class: 'rec-banner', role: 'status' }, text);
+    stage.append(node);
+    bannerTimer = setTimeout(() => node.remove(), 1800);
+  }
+
   async function toggleRecording() {
     if (startingRecorder) return;
     if (recorder) {
@@ -2303,9 +2328,9 @@ export function openEditor(root, docId, startPage) {
       recorder = null;
       recordButton.replaceChildren(icon('record'));
       recordButton.setAttribute('aria-label', 'Record');
+      banner('Recording stopped');
       await active.stop();
       refreshPanel();
-      toast('Recording saved');
       return;
     }
     startingRecorder = true;
@@ -2313,12 +2338,13 @@ export function openEditor(root, docId, startPage) {
       player.stop();
       const created = await createRecorder(docId, (paused) => {
         if (!recorder) return;
-        toast(paused ? 'Recording paused by the system' : 'Recording resumed. The gap was not recorded');
+        banner(paused ? 'Recording paused' : 'Recording resumed');
         refreshPanel();
       });
       if (signal.aborted) await created.stop();
       else {
         recorder = created;
+        banner('Recording');
         recordButton.replaceChildren(icon('record-stop'));
         recordButton.setAttribute('aria-label', 'Stop recording');
         refreshPanel();
