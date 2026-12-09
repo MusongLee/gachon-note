@@ -3,7 +3,7 @@ import { smoothingControl } from './smooth.js';
 import { el, icon, toast, confirmDialog } from './util.js';
 
 const PENCIL = 'gn.pencilOnly';
-const FEEDBACK = 'https://github.com/gc-note/gc-note.github.io/issues/new';
+const FEEDBACK = 'https://open.kakao.com/o/sRBVtF0i';
 
 export const pencilOnly = () => localStorage.getItem(PENCIL) === '1';
 
@@ -20,6 +20,10 @@ async function clearCache() {
   }
 }
 
+const copyFeedback = () => navigator.clipboard.writeText(FEEDBACK).then(
+  () => toast('링크가 복사되었습니다'),
+  () => toast(FEEDBACK));
+
 function openMenu(anchor, user, onSignOut) {
   const abort = new AbortController();
   const close = () => {
@@ -30,18 +34,32 @@ function openMenu(anchor, user, onSignOut) {
     close();
     action();
   };
+  const place = () => {
+    const box = anchor.getBoundingClientRect();
+    menu.style.top = `${Math.max(8, box.top - menu.offsetHeight - 8)}px`;
+    menu.style.left = `${Math.max(8, Math.min(innerWidth - menu.offsetWidth - 8, box.left - 20))}px`;
+  };
+  const contact = el('div', { class: 'contact', hidden: true },
+    el('a', { href: FEEDBACK, target: '_blank', rel: 'noopener noreferrer', onclick: () => setTimeout(close) }, 'Open Chat'),
+    el('button', { onclick: then(copyFeedback) }, 'Copy Link'));
   const menu = el('div', { class: 'menu account-menu' },
     smoothingControl(),
     el('label', { class: 'switch-row' }, el('span', {}, 'Apple Pencil Only', el('small', {}, 'Fingers only scroll and zoom')),
       el('input', { type: 'checkbox', role: 'switch', checked: pencilOnly(), onchange: (e) => localStorage.setItem(PENCIL, e.target.checked ? '1' : '') })),
     el('button', { disabled: Boolean(user.local), onclick: then(clearCache) }, 'Clear Local Cache'),
-    el('a', { href: FEEDBACK, target: '_blank', rel: 'noopener noreferrer', onclick: () => setTimeout(close) }, 'Report a Bug or Suggest a Feature'),
+    el('button', {
+      'aria-expanded': 'false',
+      onclick: (e) => {
+        contact.hidden = !contact.hidden;
+        e.currentTarget.setAttribute('aria-expanded', String(!contact.hidden));
+        place();
+      }
+    }, 'Bug Report & Contact', el('small', {}, 'KakaoTalk Open Chat')),
+    contact,
     el('button', { class: 'danger', onclick: then(onSignOut) }, user.local ? 'Exit Trial Mode' : 'Sign Out'));
   const layer = el('div', { class: 'menu-layer', onclick: (e) => { if (e.target === layer) close(); } }, menu);
   document.body.append(layer);
-  const box = anchor.getBoundingClientRect();
-  menu.style.top = `${Math.max(8, box.top - menu.offsetHeight - 8)}px`;
-  menu.style.left = `${Math.max(8, Math.min(innerWidth - menu.offsetWidth - 8, box.left - 20))}px`;
+  place();
   addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); }, { signal: abort.signal });
   addEventListener('hashchange', close, { signal: abort.signal });
   addEventListener('resize', close, { signal: abort.signal });
