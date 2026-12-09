@@ -1,4 +1,3 @@
-import config from '../config.js';
 import * as auth from './auth.js';
 import * as store from './store.js';
 import * as sync from './sync.js';
@@ -89,7 +88,7 @@ function showLogin() {
   root.replaceChildren(el('div', { class: 'login' },
     el('h1', {}, el('img', { src: 'icons/logo.png', alt: 'G-Note', class: 'login-logo' })),
     el('p', {}, auth.configured()
-      ? `Only @${config.domain} accounts can be used`
+      ? 'Your notes are saved in your own Google Drive'
       : 'Google sign-in is not set up yet. Notes are saved on this device only'),
     button,
     el('small', {}, 'Unofficial student-made app, not affiliated with Gachon University')));

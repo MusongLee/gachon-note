@@ -33,7 +33,6 @@ export async function signIn() {
     google.accounts.oauth2.initTokenClient({
       client_id: config.clientId,
       scope: SCOPE,
-      hd: config.domain,
       login_hint: known?.email,
       callback: (r) => (r.error ? reject(new Error(r.error)) : resolve(r)),
       error_callback: (e) => reject(new Error(e.type || 'The sign-in window was closed'))
@@ -42,9 +41,9 @@ export async function signIn() {
   const info = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
     headers: { Authorization: `Bearer ${response.access_token}` }
   }).then((r) => r.json());
-  if (info.hd !== config.domain || !info.email?.endsWith(`@${config.domain}`) || !info.email_verified) {
+  if (!info.email || !info.email_verified) {
     google.accounts.oauth2.revoke(response.access_token, () => {});
-    throw new Error(`Only @${config.domain} accounts can be used`);
+    throw new Error('This Google account cannot be used');
   }
   if (known && known.email !== info.email) throw new Error('That is a different account. Sign out first, then sign in again');
   if (!response.scope.includes('drive.file')) throw new Error('Allow Drive access to enable sync');
