@@ -91,7 +91,8 @@ function showLogin() {
       ? 'Your notes are saved in your own Google Drive'
       : 'Google sign-in is not set up yet. Notes are saved on this device only'),
     button,
-    el('small', {}, 'Unofficial student-made app, not affiliated with Gachon University')));
+    el('small', {}, 'Unofficial student-made app, not affiliated with Gachon University'),
+    el('small', { class: 'legal' }, el('a', { href: 'privacy.html', target: '_blank', rel: 'noopener' }, 'Privacy Policy'), ' / ', el('a', { href: 'terms.html', target: '_blank', rel: 'noopener' }, 'Terms of Service'))));
   if (auth.configured()) auth.loadGoogle().catch(() => {});
 }
 
