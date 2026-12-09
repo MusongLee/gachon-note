@@ -204,25 +204,55 @@ export function openLibrary(root, user, onSignOut) {
   }
 
   const covers = new Map();
+  const BADGES = {
+    notebook: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="#fff" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"><path d="M4 1.8h5.2L12 4.6v9.6H4z"/><path d="M9 1.8v3h3"/><path d="M6 8.2h4M6 10.6h4"/></svg>',
+    whiteboard: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="#fff" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"><rect x="2" y="2.8" width="12" height="8.4" rx="1.2"/><path d="M4.6 8.6l1.8-2.2 1.6 1.4 2.2-2.6"/><path d="M6 14h4M8 11.2V14"/></svg>'
+  };
+
   function cover(doc) {
     const box = el('div', { class: `cover ${doc.type}` });
     if (doc.type === 'text') {
       box.append(el('p', {}, doc.text.slice(0, 160)));
       return box;
     }
+    const wrap = el('span', { class: 'page' });
+    box.append(wrap);
+    const badge = el('span', { class: 'badge', title: TYPES[doc.type] });
+    badge.innerHTML = BADGES[doc.type] ?? '';
+    const show = (node) => wrap.replaceChildren(node, badge);
     const page = model.pagesOf(doc.id)[0];
     if (!page) return box;
     const items = model.itemsOf(page.id);
     const key = `${page.id}:${page.u}:${items.length}:${items.reduce((m, i) => Math.max(m, i.u), 0)}`;
-    if (covers.has(key)) box.append(covers.get(key));
+    if (covers.has(key)) show(covers.get(key));
     else {
       drawCover(page, items).then((node) => {
         covers.set(key, node);
-        box.replaceChildren(node);
+        show(node);
       }).catch(() => {});
     }
     return box;
   }
+
+  function fitTitle(node, full) {
+    node.textContent = full;
+    const max = parseFloat(getComputedStyle(node).lineHeight) * 2 + 1;
+    if (node.scrollHeight <= max || full.length < 12) return;
+    const tail = full.slice(-6);
+    let lo = 0;
+    let hi = full.length - 6;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      node.textContent = `${full.slice(0, mid)}\u2026${tail}`;
+      if (node.scrollHeight <= max) lo = mid;
+      else hi = mid - 1;
+    }
+    node.textContent = `${full.slice(0, lo)}\u2026${tail}`;
+  }
+
+  const fitTitles = () => {
+    for (const node of grid.querySelectorAll('.name')) fitTitle(node, node.dataset.full);
+  };
 
   async function drawCover(page, items) {
     const needed = [page.bg?.blob, ...items.map((i) => i.type === 'image' && i.blob)].filter(Boolean);
@@ -328,11 +358,12 @@ export function openLibrary(root, user, onSignOut) {
         class: 'open',
         'aria-pressed': picked ? String(picked.has(doc.id)) : undefined,
         onclick: (e) => (picked ? toggle(doc.id) : doc.trashed ? docMenu(doc, e.currentTarget) : open(doc.id))
-      }, cover(doc), el('strong', {}, doc.title)),
+      }, cover(doc), el('strong', { class: 'name', title: doc.title, 'data-full': doc.title }, doc.title)),
       picked ? el('span', { class: 'check' }) : '',
       el('div', { class: 'meta' },
-        el('span', {}, `${TYPES[doc.type]}${doc.fav ? ' · Favorite' : ''}`),
-        picked ? '' : el('button', { class: 'bare', 'aria-label': 'More', title: 'More', onclick: (e) => docMenu(doc, e.currentTarget) }, icon('more'))))) : [el('p', { class: 'muted' }, 'No documents')]));
+        el('span', {}, `${new Date(doc.createdAt).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}${doc.fav ? ' · Favorite' : ''}`),
+        picked ? '' : el('button', { class: 'bare more', 'aria-label': 'More', title: 'More', onclick: (e) => docMenu(doc, e.currentTarget) }, icon('more'))))) : [el('p', { class: 'muted' }, 'No documents')]));
+    requestAnimationFrame(fitTitles);
   }
 
   root.replaceChildren(el('div', { class: 'library' },
@@ -346,6 +377,7 @@ export function openLibrary(root, user, onSignOut) {
       el('button', { onclick: () => create('whiteboard') }, icon('add'), 'New Whiteboard')),
     el('div', { class: 'body' }, nav, el('main', {}, heading, grid))));
 
+  new ResizeObserver(debounce(fitTitles, 120)).observe(grid);
   const refresh = debounce(() => { if (!abort.signal.aborted) render(); }, 150);
   const unsubscribe = store.onChange(refresh);
   render();
