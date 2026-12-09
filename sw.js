@@ -1,7 +1,7 @@
-const CACHE = 'gachon-note-v26';
+const CACHE = 'gachon-note-v27';
 const SHELL = [
   './', 'index.html', 'styles.css', 'config.js', 'manifest.webmanifest',
-  ...['app', 'auth', 'audio', 'account', 'display', 'drive', 'editor', 'export', 'geometry', 'library', 'model', 'pdf', 'pdftext', 'popups', 'render', 'search', 'smooth', 'status', 'store', 'sync', 'tabs', 'textdoc', 'util'].map((n) => `js/${n}.js`),
+  ...['app', 'auth', 'audio', 'account', 'display', 'drive', 'editor', 'export', 'geometry', 'library', 'model', 'pdf', 'pdftext', 'popups', 'render', 'search', 'shapesnap', 'smooth', 'status', 'store', 'sync', 'tabs', 'textdoc', 'util'].map((n) => `js/${n}.js`),
   ...['pen', 'hl', 'eraser', 'shape', 'text', 'undo', 'redo', 'photo', 'record', 'recordings', 'share', 'archive', 'favorite', 'new', 'add', 'expand', 'collapse', 'back', 'import', 'trash', 'folder', 'folder-docs', 'sort', 'recent', 'more', 'play-box', 'pause-box', 'rename', 'play', 'pause', 'record-stop', 'page-add', 'page-delete', 'settings', 'memo', 'bookmark', 'bookmark-on', 'text-size', 'search', 'link', 'mark-hl', 'mark-ul', 'mark-st', 'view-vertical', 'view-horizontal', 'view-two', 'bright-low', 'bright-high', 'fit-width', 'fit-page', 'scroll-handle', 'copy', 'translate', 'menu-hl', 'menu-ul', 'menu-st', 'pages'].map((n) => `icons/ui/${n}.png`),
   'icons/logo.png', 'icons/google-g.svg', 'icons/icon-192.png', 'icons/apple-touch.png',
   'vendor/pdf.min.mjs', 'vendor/pdf.worker.min.mjs', 'vendor/pdf-lib.esm.min.js'

@@ -7,6 +7,9 @@ const FEEDBACK = 'https://open.kakao.com/o/sRBVtF0i';
 
 export const pencilOnly = () => localStorage.getItem(PENCIL) === '1';
 
+export const pencilSwitch = () => el('label', { class: 'switch-row' }, el('span', {}, 'Apple Pencil Only', el('small', {}, 'Fingers only scroll and zoom')),
+  el('input', { type: 'checkbox', role: 'switch', checked: pencilOnly(), onchange: (e) => localStorage.setItem(PENCIL, e.target.checked ? '1' : '') }));
+
 async function clearCache() {
   const ok = await confirmDialog('Clear downloaded files from this device? Google Drive is not touched. Opening them again needs internet', 'Clear');
   if (!ok) return;
@@ -44,8 +47,7 @@ function openMenu(anchor, user, onSignOut) {
     el('button', { onclick: then(copyFeedback) }, 'Copy Link'));
   const menu = el('div', { class: 'menu account-menu' },
     smoothingControl(),
-    el('label', { class: 'switch-row' }, el('span', {}, 'Apple Pencil Only', el('small', {}, 'Fingers only scroll and zoom')),
-      el('input', { type: 'checkbox', role: 'switch', checked: pencilOnly(), onchange: (e) => localStorage.setItem(PENCIL, e.target.checked ? '1' : '') })),
+    pencilSwitch(),
     el('button', { disabled: Boolean(user.local), onclick: then(clearCache) }, 'Clear Local Cache'),
     el('button', {
       'aria-expanded': 'false',

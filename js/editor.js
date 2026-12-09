@@ -6,7 +6,8 @@ import { drawItem, drawStroke, drawTemplate, textHeight, linkWidth, MARK_COLORS,
 import { display, displayPopup } from './display.js';
 import { memoPopup, linkPopup, webAddress } from './popups.js';
 import { search } from './search.js';
-import { pencilOnly } from './account.js';
+import { pencilOnly, pencilSwitch } from './account.js';
+import { HOLD, recognize, snapEnabled, snapSwitch } from './shapesnap.js';
 import { smoothStroke, smoothingControl } from './smooth.js';
 import { bounds, hits, densify, dist, transform, cluster } from './geometry.js';
 import { createRecorder, createPlayer } from './audio.js';
@@ -74,6 +75,7 @@ export function openEditor(root, docId, startPage) {
   let focused = false;
   let words = null;
   let pressTimer = 0;
+  let holdTimer = 0;
   let placing = null;
   let note = null;
   let found = null;
@@ -193,7 +195,7 @@ export function openEditor(root, docId, startPage) {
       recordButton,
       iconButton('recordings', 'Recordings', () => togglePanel('recordings')),
       iconButton('share', 'Export', exportMenu),
-      iconButton('settings', 'Settings', (e) => popover(e.currentTarget, 'settings-menu', smoothingControl()))),
+      iconButton('settings', 'Settings', (e) => popover(e.currentTarget, 'settings-menu', smoothingControl(), snapSwitch(), pencilSwitch()))),
     modes,
     el('div', { class: 'bar sub tool-bar' }, toolbar, pageTools),
     tabs.node,
@@ -1714,6 +1716,25 @@ export function openEditor(root, docId, startPage) {
     return true;
   }
 
+  function armHold(e) {
+    if (gesture.item.tool !== 'pen' || !snapEnabled()) return;
+    const [x, y] = gesture.holdAt ?? [];
+    if (x !== undefined && dist(x, y, e.clientX, e.clientY) < 4) return;
+    gesture.holdAt = [e.clientX, e.clientY];
+    clearTimeout(holdTimer);
+    const current = gesture;
+    holdTimer = setTimeout(() => {
+      if (gesture !== current || gesture.type !== 'draw') return;
+      const found = recognize(gesture.item.pts, view.s);
+      if (!found) return;
+      const original = gesture.item;
+      gesture.original = original;
+      gesture.type = 'shape';
+      gesture.item = { ...newItem({ type: 'shape', color: original.color, size: original.size, ...found }, gesture.slot.page.id), id: original.id, z: original.z, t: original.t };
+      paintLive();
+    }, HOLD);
+  }
+
   function sample(e, slot) {
     const [x, y] = toPage(e, slot);
     return [round(x), round(y), e.pointerType === 'pen' ? round(e.pressure) : 0.5];
@@ -1770,6 +1791,7 @@ export function openEditor(root, docId, startPage) {
 
   function cancelGesture() {
     clearTimeout(pressTimer);
+    clearTimeout(holdTimer);
     gesture = null;
     preview = null;
     draw();
@@ -1901,6 +1923,7 @@ export function openEditor(root, docId, startPage) {
     } else if (gesture.type === 'draw') {
       const coalesced = e.getCoalescedEvents?.() ?? [];
       for (const each of coalesced.length ? coalesced : [e]) if (isNew(each)) addPoint(sample(each, gesture.slot));
+      armHold(e);
       drawLive();
     } else if (gesture.type === 'shape') {
       const [x, y] = toPage(e, gesture.slot);
@@ -1916,6 +1939,7 @@ export function openEditor(root, docId, startPage) {
 
   function release(e, cancelled) {
     clearTimeout(pressTimer);
+    clearTimeout(holdTimer);
     sync.hold();
     if (e.pointerType === 'pen') penUntil = Date.now() + 300;
     if (!pointers.delete(e.pointerId) || !gesture) return;
@@ -1936,7 +1960,12 @@ export function openEditor(root, docId, startPage) {
       commit([gesture.item]);
     } else if (gesture.type === 'shape') {
       const { x1, y1, x2, y2 } = gesture.item;
-      if (dist(x1, y1, x2, y2) > 3) commit([gesture.item]);
+      if (gesture.original) {
+        const { original } = gesture;
+        if (original.pts.length > 1) original.pts = smoothStroke(original.pts, view.s);
+        commit([original]);
+        if (dist(x1, y1, x2, y2) > 3) commit([gesture.item]);
+      } else if (dist(x1, y1, x2, y2) > 3) commit([gesture.item]);
     } else if (gesture.type === 'erase') finishErase();
     else if (gesture.type === 'move' || gesture.type === 'scale') {
       if (preview) {

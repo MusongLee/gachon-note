@@ -261,6 +261,8 @@ span.avatar { display: grid; place-items: center; background: var(--blue); color
 .menu .smoothing .levels button { flex: 1; padding: 6px 4px; text-align: center; font-size: 13px; border-radius: 8px; }
 .menu .smoothing .levels button.on, .menu .smoothing .levels button.on:hover { background: var(--blue); color: #fff; }
 .settings-menu { width: min(270px, calc(100vw - 16px)); }
+.settings-menu .switch-row { gap: 10px; padding: 10px 14px; }
+.settings-menu small { display: block; font-size: 11px; font-weight: 400; color: var(--soft); }
 .page-menu { width: min(320px, calc(100vw - 16px)); gap: 8px; padding: 10px; }
 .page-menu .menu-row { display: flex; gap: 6px; }
 .page-menu .menu-row button { flex: 1; text-align: center; padding: 10px 6px; border: 1px solid var(--line); border-radius: 10px; }
