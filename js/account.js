@@ -1,4 +1,5 @@
 import * as sync from './sync.js';
+import { smoothingControl } from './smooth.js';
 import { el, icon, toast, confirmDialog } from './util.js';
 
 const PENCIL = 'gn.pencilOnly';
@@ -30,7 +31,7 @@ function openMenu(anchor, user, onSignOut) {
     action();
   };
   const menu = el('div', { class: 'menu account-menu' },
-    el('button', { disabled: true }, 'Handwriting Correction', el('small', {}, 'Coming soon')),
+    smoothingControl(),
     el('label', { class: 'switch-row' }, el('span', {}, 'Apple Pencil Only', el('small', {}, 'Fingers only scroll and zoom')),
       el('input', { type: 'checkbox', role: 'switch', checked: pencilOnly(), onchange: (e) => localStorage.setItem(PENCIL, e.target.checked ? '1' : '') })),
     el('button', { disabled: Boolean(user.local), onclick: then(clearCache) }, 'Clear Local Cache'),

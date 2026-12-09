@@ -7,10 +7,11 @@ import { display, displayPopup } from './display.js';
 import { memoPopup, linkPopup, webAddress } from './popups.js';
 import { search } from './search.js';
 import { pencilOnly } from './account.js';
+import { smoothStroke, smoothingControl } from './smooth.js';
 import { bounds, hits, densify, dist, transform, cluster } from './geometry.js';
 import { createRecorder, createPlayer } from './audio.js';
 import { exportDoc, exportImage, pageCanvas } from './export.js';
-import { el, uid, toast, ask, confirmDialog, choose, pickFile, debounce, download, icon, dropdown } from './util.js';
+import { el, uid, toast, ask, confirmDialog, choose, pickFile, debounce, icon, dropdown, popover } from './util.js';
 import { syncBadge } from './status.js';
 import * as pdftext from './pdftext.js';
 import { tabStrip, rememberPage } from './tabs.js';
@@ -52,6 +53,7 @@ if (![...TOOLS, ...MARKS].some(([id]) => id === prefs.tool)) prefs.tool = null;
 if (!ERASERS.some(([size]) => size === prefs.eraserSize)) prefs.eraserSize = 12;
 const savePrefs = () => localStorage.setItem('gn.prefs', JSON.stringify(prefs));
 let clipboard = [];
+let pageClip = null;
 
 export function openEditor(root, docId, startPage) {
   const abort = new AbortController();
@@ -105,11 +107,11 @@ export function openEditor(root, docId, startPage) {
   let frame = 0;
   let liveFrame = 0;
   let spaceDown = false;
-  const trace = [];
 
   const base = el('canvas', { class: 'layer' });
   const live = el('canvas', { class: 'layer' });
-  const stage = el('div', { class: 'stage' }, base, live);
+  const photos = el('canvas', { class: 'photos' });
+  const stage = el('div', { class: 'stage' }, base, photos, live);
   const side = el('aside', { class: 'side', hidden: true });
   const title = el('span', { class: 'doc-title' });
   const pageChip = el('button', { class: 'page-chip', onclick: openJump });
@@ -140,7 +142,7 @@ export function openEditor(root, docId, startPage) {
   const redoButton = iconButton('redo', 'Redo', () => history(redoStack, undoStack, 'after'));
   const bare = (name, label, onclick) => el('button', { class: 'bare', 'aria-label': label, title: label, onclick }, icon(name));
   const pageTools = el('div', { class: 'tools' },
-    iconButton('page-add', 'Add Page', addPage),
+    iconButton('page-add', 'Add Page', addMenu),
     iconButton('page-delete', 'Delete Page', deletePage),
     isBoard ? null : placeButton('link', 'Link'),
     iconButton('more', 'More page options', pageMenu));
@@ -184,7 +186,7 @@ export function openEditor(root, docId, startPage) {
       recordButton,
       iconButton('recordings', 'Recordings', () => togglePanel('recordings')),
       iconButton('share', 'Export', exportMenu),
-      iconButton('settings', 'Settings', (e) => dropdown(e.currentTarget, [{ label: 'No settings yet', disabled: true }]))),
+      iconButton('settings', 'Settings', (e) => popover(e.currentTarget, 'settings-menu', smoothingControl()))),
     modes,
     el('div', { class: 'bar sub tool-bar' }, toolbar, pageTools),
     tabs.node,
@@ -955,7 +957,7 @@ export function openEditor(root, docId, startPage) {
 
   function onResize() {
     if (!stage.clientWidth || !stage.clientHeight) return;
-    for (const canvas of [base, live]) {
+    for (const canvas of [base, photos, live]) {
       canvas.width = stage.clientWidth * devicePixelRatio;
       canvas.height = stage.clientHeight * devicePixelRatio;
     }
@@ -1220,15 +1222,55 @@ export function openEditor(root, docId, startPage) {
     liveFrame ||= requestAnimationFrame(paintLive);
   }
 
+  function paintPhotos() {
+    const on = !isBoard && display.theme === 'dark';
+    if (!on && photos.hidden) return [];
+    const ctx = prepare(photos);
+    photos.hidden = !on;
+    if (!on) return [];
+    const covered = [];
+    const pending = gesture?.type === 'draw' || gesture?.type === 'shape' ? gesture : null;
+    for (const slot of visibleSlots()) {
+      const list = items(slot.page.id).flatMap((i) => (textEditor?.id === i.id ? [] : preview?.get(i.id) ?? [i]));
+      if (pending?.slot.page.id === slot.page.id) list.push(pending.item);
+      list.forEach((image, index) => {
+        if (image.type !== 'image') return;
+        ctx.save();
+        ctx.translate(slot.x, slot.y);
+        ctx.beginPath();
+        ctx.rect(0, 0, slot.page.w, slot.page.h);
+        ctx.clip();
+        ctx.beginPath();
+        ctx.rect(image.x, image.y, image.w, image.h);
+        ctx.clip();
+        for (const above of list.slice(index)) {
+          ctx.globalAlpha = above.type === 'audio' ? 0.4 : 1;
+          if (above === pending?.item && above.type === 'stroke') drawStroke(ctx, above, true);
+          else drawItem(ctx, above, draw, false, above.type === 'link' ? linkLabel(above) : undefined);
+        }
+        ctx.restore();
+        covered.push([slot.x + image.x, slot.y + image.y, image.w, image.h]);
+      });
+    }
+    return covered;
+  }
+
   function paintLive() {
     cancelAnimationFrame(liveFrame);
     liveFrame = 0;
+    const covered = paintPhotos();
     const ctx = prepare(live);
     ctx.lineWidth = 1.2 / view.s;
     ctx.strokeStyle = '#2563eb';
     if (gesture?.type === 'draw' || gesture?.type === 'shape') {
       const { slot, item } = gesture;
       ctx.save();
+      for (const [x, y, w, h] of covered) {
+        ctx.beginPath();
+        ctx.rect(-1e5, -1e5, 2e5, 2e5);
+        ctx.rect(x, y, w, h);
+        ctx.clip('evenodd');
+      }
       ctx.translate(slot.x, slot.y);
       if (!isBoard) {
         ctx.beginPath();
@@ -1641,7 +1683,7 @@ export function openEditor(root, docId, startPage) {
     } else {
       const hl = tool === 'hl';
       gesture = {
-        type: 'draw', id: e.pointerId, slot, log: [raw('down', e)], seen: [e.timeStamp, e.clientX, e.clientY],
+        type: 'draw', id: e.pointerId, slot, seen: [e.timeStamp, e.clientX, e.clientY],
         item: newItem({
           type: 'stroke', tool: hl ? 'hl' : 'pen', color: hl ? prefs.hlColor : prefs.color,
           size: hl ? prefs.hlSize * 6 : prefs.penSize, pts: [sample(e, slot)],
@@ -1651,15 +1693,6 @@ export function openEditor(root, docId, startPage) {
     }
     draw();
     return true;
-  }
-
-  const raw = (kind, e) => [kind, Math.round(e.timeStamp * 10) / 10, round(e.clientX), round(e.clientY), round(e.pressure)];
-
-  function keepTrace(end) {
-    if (gesture?.type !== 'draw') return;
-    const { item, log } = gesture;
-    trace.push({ end, type: item.tool, size: item.size, zoom: view.s, log, pts: item.pts });
-    if (trace.length > 40) trace.shift();
   }
 
   function sample(e, slot) {
@@ -1718,7 +1751,6 @@ export function openEditor(root, docId, startPage) {
 
   function cancelGesture() {
     clearTimeout(pressTimer);
-    keepTrace('dropped');
     gesture = null;
     preview = null;
     draw();
@@ -1849,7 +1881,6 @@ export function openEditor(root, docId, startPage) {
       if (gesture.moved || !gesture.tappable) scrollBy(dx, dy);
     } else if (gesture.type === 'draw') {
       const coalesced = e.getCoalescedEvents?.() ?? [];
-      gesture.log.push(raw('move', e), ...coalesced.map((c) => raw('part', c)));
       for (const each of coalesced.length ? coalesced : [e]) if (isNew(each)) addPoint(sample(each, gesture.slot));
       drawLive();
     } else if (gesture.type === 'shape') {
@@ -1882,8 +1913,7 @@ export function openEditor(root, docId, startPage) {
       const [x, y] = toPage(e, gesture.slot);
       const end = gesture.item.pts.at(-1);
       if (dist(end[0], end[1], x, y) > 0) gesture.item.pts.push([round(x), round(y), end[2]]);
-      gesture.log.push(raw('up', e));
-      keepTrace('up');
+      if (gesture.item.tool === 'pen') gesture.item.pts = smoothStroke(gesture.item.pts, view.s);
       commit([gesture.item]);
     } else if (gesture.type === 'shape') {
       const { x1, y1, x2, y2 } = gesture.item;
@@ -2039,66 +2069,83 @@ export function openEditor(root, docId, startPage) {
     }
   }
 
-  async function pageMenu() {
-    const action = await choose('Page options', [
-      { label: 'All pages', value: 'all' },
-      { label: 'Lined', value: 'lined' },
-      { label: 'Grid', value: 'grid' },
-      { label: 'Dotted', value: 'dots' },
-      { label: 'Cornell', value: 'cornell' },
-      { label: 'Blank', value: 'blank' },
-      { label: 'Change paper color', value: 'color' },
-      { label: page.bookmark ? 'Remove bookmark' : 'Bookmark', value: 'bookmark' },
-      { label: 'Duplicate page', value: 'copy' },
-      { label: 'Move earlier', value: 'up' },
-      { label: 'Move later', value: 'down' },
-      { label: 'Insert PDF', value: 'pdf' }
+  function movePage(delta) {
+    const pages = pagesOf(docId);
+    const other = pages[pages.findIndex((p) => p.id === page.id) + delta];
+    if (!other) return;
+    const id = page.id;
+    commit([{ ...page, order: other.order }, { ...other, order: page.order }]);
+    goTo(id);
+  }
+
+  function copyPage() {
+    pageClip = structuredClone({ page, items: itemsOf(page.id) });
+    toast('Page copied');
+  }
+
+  function pastePage() {
+    if (!pageClip) return;
+    const id = uid();
+    const here = pageClip.page.doc === docId;
+    const copies = pageClip.items
+      .filter((i) => here || !(i.type === 'audio' || (i.type === 'link' && i.to)))
+      .map((i) => ({ ...i, id: uid(), doc: docId, page: id }));
+    commit([{ ...pageClip.page, id, doc: docId, order: orderAfter(page), bookmark: false }, ...copies]);
+    goTo(id);
+  }
+
+  async function addMenu(e) {
+    const action = await dropdown(e.currentTarget, [
+      { label: 'Blank page', value: 'blank' },
+      { label: 'From PDF file', value: 'pdf' },
+      { label: 'Paste page', value: 'paste', disabled: !pageClip }
     ]);
+    if (signal.aborted) return;
+    if (action === 'blank') addPage();
+    else if (action === 'paste') pastePage();
+    else if (action === 'pdf') insertPdf();
+  }
+
+  async function insertPdf() {
+    const [file] = await pickFile('application/pdf');
+    if (!file) return;
+    try {
+      const pages = pagesOf(docId);
+      const next = pages[pages.findIndex((p) => p.id === page.id) + 1];
+      const gap = next ? next.order - page.order : 1000;
+      const added = await pdfPages(file, docId, page.order + gap / 10000, gap / 10000);
+      commit(added);
+      goTo(added[0].id);
+    } catch (error) {
+      console.warn(error);
+      toast('This PDF could not be opened');
+    }
+  }
+
+  function pageMenu(e) {
+    let close;
+    const button = (label, action, off, on) => el('button', {
+      class: on ? 'on' : '',
+      disabled: off,
+      onclick: () => { close(); action(); }
+    }, label);
     const pages = pagesOf(docId);
     const at = pages.findIndex((p) => p.id === page.id);
-    if (action === 'all') togglePanel('pages');
-    else if (['lined', 'grid', 'dots', 'cornell', 'blank'].includes(action)) commit([{ ...page, template: action }]);
-    else if (action === 'color') commit([{ ...page, color: page.color === '#ffffff' ? '#fdf6e3' : page.color === '#fdf6e3' ? '#1f2328' : '#ffffff' }]);
-    else if (action === 'bookmark') commit([{ ...page, bookmark: !page.bookmark }]);
-    else if (action === 'copy') {
-      const copy = { ...page, id: uid(), order: orderAfter(page) };
-      commit([copy, ...itemsOf(page.id).map((i) => ({ ...i, id: uid(), page: copy.id }))]);
-      goTo(copy.id);
-    } else if (action === 'up' || action === 'down') {
-      const other = pages[at + (action === 'up' ? -1 : 1)];
-      if (other) {
-        const id = page.id;
-        commit([{ ...page, order: other.order }, { ...other, order: page.order }]);
-        goTo(id);
-      }
-    } else if (action === 'pdf') {
-      const [file] = await pickFile('application/pdf');
-      if (!file) return;
-      try {
-        const next = pages[at + 1];
-        const gap = next ? next.order - page.order : 1000;
-        const added = await pdfPages(file, docId, page.order + gap / 10000, gap / 10000);
-        commit(added);
-        goTo(added[0].id);
-      } catch (error) {
-        console.warn(error);
-        toast('This PDF could not be opened');
-      }
-    }
+    const paper = [['lined', 'Lined'], ['grid', 'Grid'], ['dots', 'Dotted'], ['blank', 'Blank']];
+    close = popover(e.currentTarget, 'page-menu',
+      el('div', { class: 'menu-row' }, paper.map(([value, label]) =>
+        button(label, () => commit([{ ...page, template: value }]), Boolean(page.bg), !page.bg && page.template === value))),
+      page.bg ? el('small', {}, 'Paper styles are for blank pages only') : null,
+      el('div', { class: 'menu-row' }, button('Copy', copyPage), button('Paste', pastePage, !pageClip)),
+      el('div', { class: 'menu-row' }, button('Move earlier', () => movePage(-1), at <= 0), button('Move later', () => movePage(1), at >= pages.length - 1)));
   }
 
   async function exportMenu() {
     const action = await choose('Export', [
       { label: 'Whole PDF', value: 'pdf' },
-      { label: 'Current page (PNG)', value: 'png' },
-      { label: 'Pen diagnostics', value: 'trace' }
+      { label: 'Current page (PNG)', value: 'png' }
     ]);
     if (!action) return;
-    if (action === 'trace') {
-      const data = { agent: navigator.userAgent, ratio: devicePixelRatio, strokes: trace };
-      download(new Blob([JSON.stringify(data)], { type: 'application/json' }), 'pen-trace.json');
-      return;
-    }
     toast('Exporting');
     try {
       if (action === 'pdf') await exportDoc(docId);

@@ -55,7 +55,7 @@ function turn(pts, i, reach) {
   return length ? (ux * vx + uy * vy) / length : 1;
 }
 
-function corners(pts, reach) {
+export function corners(pts, reach) {
   const cos = pts.map((_, i) => turn(pts, i, reach));
   const found = new Set();
   for (let i = 1; i < pts.length - 1; i++) {

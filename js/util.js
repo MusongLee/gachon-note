@@ -96,6 +96,24 @@ export function dropdown(anchor, options) {
   });
 }
 
+export function popover(anchor, className, ...children) {
+  const abort = new AbortController();
+  const close = () => {
+    abort.abort();
+    layer.remove();
+  };
+  const panel = el('div', { class: `menu ${className}` }, ...children);
+  const layer = el('div', { class: 'menu-layer', onclick: (e) => { if (e.target === layer) close(); } }, panel);
+  document.body.append(layer);
+  const box = anchor.getBoundingClientRect();
+  panel.style.top = `${box.bottom + 6}px`;
+  panel.style.left = `${Math.max(8, Math.min(innerWidth - panel.offsetWidth - 8, box.right - panel.offsetWidth))}px`;
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); }, { signal: abort.signal });
+  addEventListener('hashchange', close, { signal: abort.signal });
+  addEventListener('resize', close, { signal: abort.signal });
+  return close;
+}
+
 export function download(blob, name) {
   const url = URL.createObjectURL(blob);
   const a = el('a', { href: url, download: name.replace(/[\\/:*?"<>|]/g, '_') });

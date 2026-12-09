@@ -245,3 +245,16 @@ span.avatar { display: grid; place-items: center; background: var(--blue); color
 .account-menu button:disabled { color: var(--soft); }
 .library .cover img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
 @media (max-width: 600px) { .library .side .account { gap: 4px; padding: 8px 4px; } .library .side .avatar { width: 26px; height: 26px; } }
+.photos { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.photos[hidden] { display: none; }
+.smoothing { display: flex; flex-direction: column; gap: 8px; padding: 10px 14px; }
+.smoothing .levels { display: flex; padding: 3px; gap: 2px; background: var(--wash); border-radius: 10px; }
+.menu .smoothing .levels button { flex: 1; padding: 6px 4px; text-align: center; font-size: 13px; border-radius: 8px; }
+.menu .smoothing .levels button.on, .menu .smoothing .levels button.on:hover { background: var(--blue); color: #fff; }
+.settings-menu { width: min(270px, calc(100vw - 16px)); }
+.page-menu { width: min(320px, calc(100vw - 16px)); gap: 8px; padding: 10px; }
+.page-menu .menu-row { display: flex; gap: 6px; }
+.page-menu .menu-row button { flex: 1; text-align: center; padding: 10px 6px; border: 1px solid var(--line); border-radius: 10px; }
+.page-menu .menu-row button.on { border-color: var(--blue); color: var(--blue); background: var(--tint); }
+.page-menu button:disabled { color: var(--soft); opacity: .6; }
+.page-menu small { margin-top: -4px; font-size: 11px; color: var(--soft); text-align: center; }
