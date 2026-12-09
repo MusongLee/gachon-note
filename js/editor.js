@@ -52,6 +52,10 @@ const prefs = {
 if (![...TOOLS, ...MARKS].some(([id]) => id === prefs.tool)) prefs.tool = null;
 if (!ERASERS.some(([size]) => size === prefs.eraserSize)) prefs.eraserSize = 12;
 const savePrefs = () => localStorage.setItem('gn.prefs', JSON.stringify(prefs));
+addEventListener('gn:leave-tab', () => {
+  prefs.tool = null;
+  savePrefs();
+});
 let clipboard = [];
 let pageClip = null;
 
