@@ -1406,9 +1406,10 @@ export function openEditor(root, docId, startPage) {
     draw();
   }
 
-  function swatches(key, colors = COLORS) {
+  function swatches(key, colors = COLORS, picked) {
     const apply = (color) => {
       prefs[key] = color;
+      picked?.();
       savePrefs();
       if (selection.size) commit(selected().filter((i) => i.type !== 'image').map((i) => ({ ...i, color })));
       renderOptions();
@@ -1473,14 +1474,14 @@ export function openEditor(root, docId, startPage) {
       if (tool === 'eraser') {
         pop.replaceChildren(
           el('div', { class: 'row' }, segments('eraser', [['object', 'Whole'], ['partial', 'Partial']])),
-          el('div', { class: 'row sizes' }, ERASERS.map(([value, label, width]) => el('button', {
+          prefs.eraser === 'object' ? '' : el('div', { class: 'row sizes' }, ERASERS.map(([value, label, width]) => el('button', {
             class: `size${prefs.eraserSize === value ? ' on' : ''}`,
             'aria-label': label,
             onclick: () => { prefs.eraserSize = value; savePrefs(); renderOptions(); }
           }, el('i', { style: `width:${width}px;height:${width}px` })))));
       } else {
         pop.replaceChildren(
-          el('div', { class: 'row' }, swatches(colorKey)),
+          el('div', { class: 'row' }, swatches(colorKey, COLORS, () => { popOpen = false; })),
           el('div', { class: 'row' }, slider('Thickness', tool === 'pen' ? 'penSize' : 'hlSize', 0.5, 10, 0.5)),
           tool === 'pen'
             ? el('div', { class: 'row' }, el('span', {}, 'Tip sensitivity'), segments('pressure', [[false, 'Persistent'], [true, 'Variable']]))
@@ -1589,7 +1590,7 @@ export function openEditor(root, docId, startPage) {
   }
 
   function startErase(point, e) {
-    gesture = { type: 'erase', id: e.pointerId, at: point, radius: prefs.eraserSize / view.s };
+    gesture = { type: 'erase', id: e.pointerId, at: point, radius: (prefs.eraser === 'object' ? 3 : prefs.eraserSize) / view.s };
     preview = new Map();
     erase(point);
   }
