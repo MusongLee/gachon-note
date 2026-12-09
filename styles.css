@@ -187,8 +187,17 @@ button.primary:active { background: var(--deep); }
 .mark-row button { text-align: left; }
 .copy-bar { display: flex; align-items: center; gap: 4px; }
 .copy-bar[hidden] { display: none !important; }
-.copy-bar .mark-choice { padding: 4px 7px; }
+.copy-bar button { border: 0; background: none; padding: 7px 10px; border-radius: 8px; white-space: nowrap; font-size: 14px; }
+.copy-bar button:active { background: var(--wash); }
+.copy-bar button + button { border-left: 1px solid var(--line); border-radius: 0; }
+.copy-bar .more-words { font-size: 20px; line-height: 1; padding: 5px 12px; }
 .copy-bar .icon { width: 22px; height: 22px; }
+.copy-bar.list { flex-direction: column; align-items: stretch; gap: 0; min-width: 190px; }
+.copy-bar.list > button { display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-left: 0; border-radius: 8px; text-align: left; }
+.copy-bar .marker-colors { display: flex; justify-content: space-between; gap: 8px; padding: 4px 14px 10px 48px; }
+.copy-bar .marker-colors button.swatch { width: 22px; height: 22px; padding: 0; border: 1px solid var(--line); border-radius: 50%; }
+.copy-bar .marker-colors button.swatch.on { outline: 2px solid var(--blue); outline-offset: 2px; }
+@media (max-width: 600px) { .copy-bar:not(.list) { gap: 0; padding: 4px; } .copy-bar:not(.list) button { font-size: 12px; padding: 6px 5px; } }
 .hint { position: absolute; z-index: 4; top: 10px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 20px); padding: 8px 16px; border-radius: 999px; background: var(--ink); color: #fff; pointer-events: none; }
 .note { position: absolute; z-index: 5; display: flex; flex-direction: column; gap: 8px; width: min(260px, calc(100% - 16px)); padding: 10px; background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); }
 .note textarea, .note input { width: 100%; padding: 8px 10px; border: 1px solid var(--edge); border-radius: 8px; font: inherit; font-size: 16px; -webkit-user-select: text; user-select: text; }

@@ -25,10 +25,12 @@ const ERASERS = [[6, 'Small', 12], [12, 'Medium', 20], [24, 'Large', 30]];
 const AUDIO = { size: 36, min: 24, max: 72 };
 const MARKS = [['mark-hl', 'Highlight text'], ['mark-ul', 'Underline text'], ['mark-st', 'Strikethrough text']];
 const MEMO = 30;
+const MARKER_COLORS = ['#e5ff00', '#4ade80', '#60a5fa', '#f472b6', '#fb923c', '#c084fc'];
 const LINK_HEIGHT = 22;
 const FIXED = ['image', 'audio', 'mark', 'memo', 'link'];
 const sessions = new Map();
 let mode = 'annotate';
+const stored = JSON.parse(localStorage.getItem('gn.prefs') || '{}');
 const prefs = {
   tool: 'pen',
   color: '#111827',
@@ -40,9 +42,11 @@ const prefs = {
   hlOpacity: 0.25,
   eraserSize: 12,
   shape: 'line',
-  eraser: 'object',
+  eraser: 'partial',
   finger: false,
-  ...JSON.parse(localStorage.getItem('gn.prefs') || '{}')
+  markColor: MARKER_COLORS[0],
+  ...stored,
+  ...(stored.version !== 2 && { eraser: 'partial', version: 2 })
 };
 if (![...TOOLS, ...MARKS].some(([id]) => id === prefs.tool)) prefs.tool = null;
 if (!ERASERS.some(([size]) => size === prefs.eraserSize)) prefs.eraserSize = 12;
@@ -194,8 +198,36 @@ export function openEditor(root, docId, startPage) {
   const seekTime = el('span', {});
   const seekBar = el('div', { class: 'seek', hidden: true }, seekRange, seekTime);
   const handles = [0, 1].map((side) => el('div', { class: `grip ${side ? 'end' : 'start'}`, hidden: true }));
-  const copyBar = el('div', { class: 'copy-bar', hidden: true }, el('button', { onclick: copyWords }, 'Copy'),
-    MARKS.map(([id, label]) => el('button', { class: 'mark-choice', 'aria-label': label, title: label, onclick: () => markWords(id) }, icon(id))));
+  const WORD_ACTIONS = [
+    ['Copy', 'copy', copyWords],
+    ['Note', 'memo', noteWords],
+    ['Highlight', 'menu-hl', () => markWords('mark-hl')],
+    ['Underline', 'menu-ul', () => markWords('mark-ul')],
+    ['Strikeout', 'menu-st', () => markWords('mark-st')]
+  ];
+  const copyBar = el('div', { class: 'copy-bar', hidden: true });
+  let wordList = false;
+  function renderWordMenu(list) {
+    wordList = list;
+    copyBar.classList.toggle('list', list);
+    if (!list) {
+      copyBar.replaceChildren(
+        ...WORD_ACTIONS.map(([label, , action]) => el('button', { onclick: action }, label)),
+        el('button', { class: 'more-words', 'aria-label': 'More', title: 'More', onclick: () => { renderWordMenu(true); placeWords(); } }, '›'));
+      return;
+    }
+    const row = ([label, name, action]) => el('button', { onclick: action }, icon(name), el('span', {}, label));
+    const colors = el('div', { class: 'marker-colors' }, MARKER_COLORS.map((color) => el('button', {
+      class: `swatch${prefs.markColor === color ? ' on' : ''}`,
+      style: `background:${color}`,
+      'aria-label': `Highlight in ${color}`,
+      onclick: () => { prefs.markColor = color; savePrefs(); markWords('mark-hl'); }
+    })));
+    const rows = WORD_ACTIONS.map(row);
+    rows.splice(3, 0, colors);
+    copyBar.replaceChildren(...rows, row(['Translate', 'translate', translateWords]));
+  }
+  renderWordMenu(false);
   const hint = el('div', { class: 'hint', hidden: true });
   const scroller = el('div', { class: 'scroller', role: 'scrollbar', 'aria-label': 'Scroll' }, icon('scroll-handle'));
   const backButton = el('button', { class: 'go-back', hidden: true });
@@ -266,6 +298,7 @@ export function openEditor(root, docId, startPage) {
     if (!slot) words = null;
     handles.forEach((handle) => { handle.hidden = !words; });
     copyBar.hidden = !words || Boolean(words.drag);
+    if (wordList && copyBar.hidden) renderWordMenu(false);
     if (!words) return;
     const list = pdftext.rects(words.chars, words.from, words.to);
     handles.forEach((handle, side) => {
@@ -284,9 +317,42 @@ export function openEditor(root, docId, startPage) {
     copyBar.style.top = `${Math.max(8, Math.min(stage.clientHeight - copyBar.offsetHeight - 8, above >= 8 ? above : bottom + 26))}px`;
   }
 
-  function addMark(pageId, chars, from, to, tool) {
+  function markItem(pageId, chars, from, to, tool) {
     const rects = pdftext.rects(chars, from, to).map((r) => [r.x0, r.y0, r.x1, r.y1].map(round));
-    if (rects.length) commit([newItem({ type: 'mark', style: tool.slice(5), rects }, pageId)]);
+    const style = tool.slice(5);
+    return rects.length ? newItem({ type: 'mark', style, rects, ...(style === 'hl' && { color: prefs.markColor }) }, pageId) : null;
+  }
+
+  function addMark(pageId, chars, from, to, tool) {
+    const item = markItem(pageId, chars, from, to, tool);
+    if (item) commit([item]);
+  }
+
+  function noteWords() {
+    if (!words) return;
+    const mark = markItem(words.page, words.chars, words.from, words.to, 'mark-hl');
+    if (!mark) return;
+    const [, top, , bottom] = mark.rects[0];
+    const middle = (top + bottom) / 2;
+    const row = words.chars.filter((c) => c.ch.trim() && c.y0 < middle && c.y1 > middle);
+    const edge = Math.min(mark.rects[0][0], ...row.map((c) => c.x0));
+    const side = Math.max(18, Math.min(MEMO, edge - 4));
+    const { h } = slotOf(words.page).page;
+    const x = Math.max(2, edge - side - 4);
+    let y = Math.max(0, Math.min(h - side, middle - side / 2));
+    const memos = items(words.page).filter((i) => i.type === 'memo');
+    while (memos.some((m) => Math.abs(m.x - x) < side && Math.abs(m.y - y) < side) && y + side * 2 <= h) y += side + 1;
+    commit([mark, newItem({ type: 'memo', x: round(x), y: round(y), w: round(side), h: round(side), text: '' }, words.page)]);
+    clearWords();
+  }
+
+  function translateWords() {
+    if (!words) return;
+    const text = pdftext.textOf(words.chars, words.from, words.to).slice(0, 4000);
+    const korean = (text.match(/[가-힣]/g)?.length ?? 0) > text.replace(/\s/g, '').length * 0.3;
+    const query = new URLSearchParams({ sl: 'auto', tl: korean ? 'en' : 'ko', text, op: 'translate' });
+    window.open(`https://translate.google.com/?${query}`, '_blank', 'noopener');
+    clearWords();
   }
 
   function markWords(tool) {
@@ -625,6 +691,7 @@ export function openEditor(root, docId, startPage) {
     if (gesture) gesture = { type: 'hold', id: held.id };
     selection.clear();
     words = { page: slot.page.id, chars, from: range[0], to: range[1] };
+    renderWordMenu(false);
     renderOptions();
     draw();
   }
@@ -1188,7 +1255,7 @@ export function openEditor(root, docId, startPage) {
     if (gesture?.type === 'mark' && gesture.chars && (gesture.held || gesture.dragged)) {
       const range = markRange(gesture, gesture.chars);
       if (range) {
-        ctx.fillStyle = MARK_COLORS[gesture.tool.slice(5)];
+        ctx.fillStyle = gesture.tool === 'mark-hl' ? prefs.markColor : MARK_COLORS[gesture.tool.slice(5)];
         ctx.globalAlpha = 0.35;
         for (const r of pdftext.rects(gesture.chars, ...range)) ctx.fillRect(gesture.slot.x + r.x0, gesture.slot.y + r.y0, r.x1 - r.x0, r.y1 - r.y0);
         ctx.globalAlpha = 1;
@@ -1273,7 +1340,7 @@ export function openEditor(root, docId, startPage) {
     draw();
   }
 
-  function swatches(key) {
+  function swatches(key, colors = COLORS) {
     const apply = (color) => {
       prefs[key] = color;
       savePrefs();
@@ -1281,7 +1348,7 @@ export function openEditor(root, docId, startPage) {
       renderOptions();
     };
     return [
-      ...COLORS.map((color) => el('button', {
+      ...colors.map((color) => el('button', {
         class: `swatch${prefs[key] === color ? ' on' : ''}`,
         style: `background:${color}`,
         'aria-label': color,
@@ -1363,6 +1430,8 @@ export function openEditor(root, docId, startPage) {
     const drawing = mode === 'annotate' && (tool === 'shape' || tool === 'text');
     const plain = choosing && selected().some((i) => i.type === 'audio' || i.type === 'mark');
     if (drawing || (choosing && !plain)) parts.push(swatches('color'));
+    const highlights = choosing && selected().every((i) => i.type === 'mark' && i.style === 'hl');
+    if (highlights || (mode === 'annotate' && tool === 'mark-hl')) parts.push(swatches('markColor', MARKER_COLORS));
     if (drawing) parts.push(slider('Thickness', 'size', 0.5, 10, 0.5));
     if (drawing && tool === 'shape') {
       parts.push(el('select', { onchange: (e) => { prefs.shape = e.target.value; savePrefs(); } },

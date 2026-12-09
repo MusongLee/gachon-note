@@ -217,9 +217,9 @@ function drawIcon(ctx, item, onLoad, name) {
 
 export const MARK_COLORS = { hl: '#e5ff00', ul: '#ef4444', st: '#ef4444' };
 
-function drawMark(ctx, { style, rects }) {
+function drawMark(ctx, { style, rects, color }) {
   ctx.save();
-  ctx.fillStyle = MARK_COLORS[style];
+  ctx.fillStyle = color ?? MARK_COLORS[style];
   if (style === 'hl') ctx.globalAlpha *= 0.42;
   for (const [x0, y0, x1, y1] of rects) {
     const h = y1 - y0;
