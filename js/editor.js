@@ -12,7 +12,7 @@ import { smoothStroke, smoothingControl } from './smooth.js';
 import { bounds, hits, densify, dist, transform, cluster } from './geometry.js';
 import { createRecorder, createPlayer } from './audio.js';
 import { exportDoc, exportImage, pageCanvas } from './export.js';
-import { el, uid, toast, ask, confirmDialog, choose, pickFile, debounce, icon, dropdown, popover } from './util.js';
+import { el, uid, toast, ask, confirmDialog, choose, pickFile, debounce, icon, dropdown, popover, download } from './util.js';
 import { syncBadge } from './status.js';
 import * as pdftext from './pdftext.js';
 import { tabStrip, rememberPage } from './tabs.js';
@@ -2313,6 +2313,19 @@ export function openEditor(root, docId, startPage) {
     }
   }
 
+  async function saveRecording(rec) {
+    try {
+      const blob = await sync.getBlob(rec.blob);
+      const ext = /mp4|aac/.test(blob.type) ? 'm4a' : /webm/.test(blob.type) ? 'webm' : 'm4a';
+      const when = new Date(rec.start);
+      const stamp = `${when.getFullYear()}-${String(when.getMonth() + 1).padStart(2, '0')}-${String(when.getDate()).padStart(2, '0')} ${String(when.getHours()).padStart(2, '0')}${String(when.getMinutes()).padStart(2, '0')}`;
+      download(blob, `${store.get(docId).title} ${stamp}.${ext}`);
+    } catch (error) {
+      console.warn(error);
+      toast('This recording is not available yet');
+    }
+  }
+
   async function removeRecording(rec) {
     if (!(await confirmDialog('Delete this recording?'))) return;
     if (player.current?.id === rec.id) player.stop();
@@ -2408,6 +2421,7 @@ export function openEditor(root, docId, startPage) {
             }
           }),
           el('button', { class: 'iconic', 'aria-label': 'Add to page', title: 'Add to page', onclick: () => placeSound(rec) }, icon('add')),
+          el('button', { class: 'iconic', 'aria-label': 'Download recording', title: 'Download recording', onclick: () => saveRecording(rec) }, icon('download')),
           el('button', { class: 'iconic remove', 'aria-label': 'Delete recording', title: 'Delete recording', onclick: () => removeRecording(rec) }, icon('trash')))));
       markPlaying();
       markPicked();
