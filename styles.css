@@ -311,3 +311,6 @@ span.avatar { display: grid; place-items: center; background: var(--blue); color
 .card .check { top: 10px; left: 10px; }
 .library .bar.sub button:not(.primary) { background: var(--tint); border-color: transparent; }
 .library .bar.sub button:not(.primary):active { background: var(--tab); }
+@keyframes nudge { 0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(220, 38, 38, .35); } 50% { transform: scale(1.08); box-shadow: 0 0 0 6px rgba(220, 38, 38, 0); } }
+.sync[data-status="expired"] { background: #fff1f1; font-weight: 600; animation: nudge 1.6s ease-in-out 6; }
+@media (prefers-reduced-motion: reduce) { .sync[data-status="expired"] { animation: none; } }
