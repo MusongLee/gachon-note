@@ -29,13 +29,34 @@ export function openLibrary(root, user, onSignOut) {
   let picked = null;
   let shown = [];
 
+  const parentOf = (f) => (f.parent && f.parent !== f.id && store.get(f.parent) ? f.parent : null);
+  const childrenOf = (id) => store.all('folder', (f) => parentOf(f) === id).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+  function chain(f) {
+    const list = [];
+    const seen = new Set();
+    for (let cur = f; cur && !seen.has(cur.id); cur = parentOf(cur) && store.get(parentOf(cur))) {
+      seen.add(cur.id);
+      list.unshift(cur);
+    }
+    return list;
+  }
+  const pathName = (f) => chain(f).map((x) => x.name).join(' \u203a ');
+  const byPath = () => store.all('folder').map((f) => ({ f, path: pathName(f) })).sort((a, b) => a.path.localeCompare(b.path, 'ko'));
+  const descendants = (id) => {
+    const out = new Set();
+    const walk = (cur) => { for (const c of childrenOf(cur)) if (!out.has(c.id)) { out.add(c.id); walk(c.id); } };
+    walk(id);
+    return out;
+  };
+  const goTo = (id) => { Object.assign(state, id ? { section: 'folder', folder: id } : { section: 'all', folder: null }); picked = null; render(); };
+
   const stopSelecting = () => { picked = null; render(); };
   const chosen = () => shown.filter((d) => picked?.has(d.id));
 
   async function moveChosen(e) {
     const folder = await dropdown(e.currentTarget, [
       { label: 'No folder', value: 'none' },
-      ...store.all('folder').sort((a, b) => a.name.localeCompare(b.name, 'ko')).map((f) => ({ label: f.name, value: f.id }))
+      ...byPath().map(({ f, path }) => ({ label: path, value: f.id }))
     ]);
     if (!folder) return;
     await store.put(chosen().map((d) => ({ ...d, folder: folder === 'none' ? null : folder })));
@@ -107,7 +128,7 @@ export function openLibrary(root, user, onSignOut) {
 
   async function addFromAll() {
     const folder = store.get(state.folder);
-    const names = new Map(store.all('folder').map((f) => [f.id, f.name]));
+    const names = new Map(store.all('folder').map((f) => [f.id, pathName(f)]));
     const rows = store.all('doc', (d) => !d.trashed && d.folder !== folder.id)
       .sort((a, b) => a.title.localeCompare(b.title, 'ko', { numeric: true }))
       .map((d) => ({ id: d.id, label: d.title, note: d.folder ? `In ${names.get(d.folder) ?? 'another folder'}` : '' }));
@@ -140,7 +161,7 @@ export function openLibrary(root, user, onSignOut) {
 
   async function newFolder() {
     const name = await ask('New folder');
-    if (name) await store.put([{ id: uid(), kind: 'folder', name }]);
+    if (name) await store.put([{ id: uid(), kind: 'folder', name, parent: state.section === 'folder' ? state.folder : null }]);
   }
 
   async function docMenu(doc, anchor) {
@@ -166,7 +187,7 @@ export function openLibrary(root, user, onSignOut) {
     else if (action === 'move') {
       const folder = await dropdown(box, [
         { label: 'No folder', value: 'none', checked: !doc.folder },
-        ...store.all('folder').map((f) => ({ label: f.name, value: f.id, checked: doc.folder === f.id }))
+        ...byPath().map(({ f, path }) => ({ label: path, value: f.id, checked: doc.folder === f.id }))
       ]);
       if (folder) await store.patch(doc.id, { folder: folder === 'none' ? null : folder });
     } else if (action === 'copy') await model.duplicateDoc(doc.id);
@@ -187,16 +208,30 @@ export function openLibrary(root, user, onSignOut) {
     const action = await dropdown(anchor, [
       ...(inside ? [{ label: 'Add from My Files', value: 'add', icon: 'add' }] : []),
       { label: 'Rename', value: 'rename', icon: 'rename' },
+      { label: 'Move to', value: 'move', icon: 'folder' },
       { label: 'Delete folder', value: 'delete', danger: true, icon: 'trash' }]);
     if (action === 'add') await addFromAll();
+    else if (action === 'move') {
+      const blocked = descendants(folder.id);
+      blocked.add(folder.id);
+      const parent = await dropdown(anchor, [
+        { label: 'My Files', value: 'none', checked: !parentOf(folder) },
+        ...byPath().filter(({ f }) => !blocked.has(f.id)).map(({ f, path }) => ({ label: path, value: f.id, checked: parentOf(folder) === f.id }))
+      ]);
+      if (parent) await store.patch(folder.id, { parent: parent === 'none' ? null : parent });
+    }
     else if (action === 'rename') {
       const name = await ask('Folder name', folder.name);
       if (name) await store.patch(folder.id, { name });
-    } else if (action === 'delete' && await confirmDialog('Delete this folder? Its documents are kept')) {
-      await store.put(store.all('doc', (d) => d.folder === folder.id).map((d) => ({ ...d, folder: null })));
+    } else if (action === 'delete' && await confirmDialog('Delete this folder? Its contents move up one level')) {
+      const up = parentOf(folder);
+      await store.put([
+        ...store.all('doc', (d) => d.folder === folder.id).map((d) => ({ ...d, folder: up })),
+        ...childrenOf(folder.id).map((f) => ({ ...f, parent: up }))
+      ]);
       if (inside) {
-        state.section = 'all';
-        state.folder = null;
+        state.section = up ? 'folder' : 'all';
+        state.folder = up;
       }
       await store.remove([folder.id]);
     }
@@ -272,7 +307,7 @@ export function openLibrary(root, user, onSignOut) {
   }
 
   function render() {
-    const folders = store.all('folder').sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+    const folders = childrenOf(null);
     const link = (name, label, section, folder = null) => el('button', {
       class: state.section === section && state.folder === folder ? 'on' : '',
       onclick: () => { Object.assign(state, { section, folder }); picked = null; render(); }
@@ -351,19 +386,19 @@ export function openLibrary(root, user, onSignOut) {
     } else {
       heading.classList.remove('selecting');
       heading.replaceChildren(
-        folder && !query ? el('button', { class: 'bare crumb', onclick: () => { Object.assign(state, { section: 'all', folder: null }); render(); } }, 'My Files', el('span', {}, '\u203a')) : '',
+        ...(folder && !query ? [null, ...chain(folder).slice(0, -1)].map((c) => el('button', { class: 'bare crumb', onclick: () => goTo(c?.id ?? null) }, c ? c.name : 'My Files', el('span', {}, '\u203a'))) : []),
         query ? 'Search results' : folder ? folder.name : TITLES[state.section] ?? TITLES.all,
         folder && !query ? el('button', { onclick: (e) => folderMenu(folder, e.currentTarget) }, 'Folder options') : '',
         el('span', { class: 'spacer' }),
-        state.section === 'all' && !query ? el('button', { class: 'labelled', onclick: newFolder }, icon('folder'), 'New Folder') : '',
+        (state.section === 'all' || state.section === 'folder') && !query ? el('button', { class: 'labelled', onclick: newFolder }, icon('folder'), 'New Folder') : '',
         docs.length ? el('button', { class: 'labelled', onclick: () => { picked = new Set(); render(); } }, 'Select') : '',
         recent ? '' : el('button', { class: 'labelled sort', onclick: sortMenu }, icon('sort'), SORTS[sort]));
     }
 
-    const folderCards = state.section === 'all' && !query && !picked ? folders.map((f) => {
-      const count = store.all('doc', (d) => d.folder === f.id && !d.trashed).length;
+    const folderCards = (state.section === 'all' || state.section === 'folder') && !query && !picked ? childrenOf(state.section === 'folder' ? state.folder : null).map((f) => {
+      const count = store.all('doc', (d) => d.folder === f.id && !d.trashed).length + childrenOf(f.id).length;
       return el('article', { class: 'card folder-card' },
-        el('button', { class: 'open', onclick: () => { Object.assign(state, { section: 'folder', folder: f.id }); render(); } },
+        el('button', { class: 'open', onclick: () => goTo(f.id) },
           el('div', { class: 'cover' }, el('span', { class: 'page' }, icon(count ? 'folder-docs' : 'folder'))),
           el('strong', { class: 'name', title: f.name, 'data-full': f.name }, f.name)),
         el('div', { class: 'meta' },
