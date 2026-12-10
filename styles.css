@@ -345,4 +345,4 @@ span.avatar { display: grid; place-items: center; background: var(--blue); color
 .folder-card .cover .icon { width: 96px; height: 96px; }
 .library h2 .crumb { font-size: 14px; font-weight: 500; color: var(--soft); padding: 2px 4px; display: inline-flex; gap: 6px; }
 .library h2 .crumb:active { color: var(--ink); }
-.library .card.folder-card .cover img.icon { width: 92px; height: 92px; max-height: none; background: none; box-shadow: none; border-radius: 0; opacity: .85; }
+.library .card.folder-card .cover img.icon { width: 92px; height: 92px; max-height: none; background: none; box-shadow: none; border-radius: 0; }
