@@ -251,8 +251,149 @@ function drawLink(ctx, { x, y, h }, label) {
   ctx.restore();
 }
 
+
+export const TAPE_SOLIDS = ['#fda4af', '#fdba74', '#fde047', '#86efac', '#7dd3fc', '#c4b5fd', '#e5e7eb', '#d6b88a'];
+export const TAPE_PATTERNS = ['dots', 'grid', 'stripe', 'gingham', 'wave'];
+const MOTIFS = {
+  dots: ['#fff1f2', '#fb7185'],
+  grid: ['#f0f9ff', '#38bdf8'],
+  stripe: ['#fefce8', '#facc15'],
+  gingham: ['#ffffff', '#818cf8'],
+  wave: ['#ecfeff', '#22d3ee']
+};
+
+function paintMotif(ctx, name, length, w) {
+  const [base, ink] = MOTIFS[name];
+  const left = -8;
+  const span = length + 16;
+  ctx.fillStyle = base;
+  ctx.fillRect(left, -w / 2, span, w);
+  ctx.fillStyle = ctx.strokeStyle = ink;
+  const top = -w / 2;
+  if (name === 'dots') {
+    const step = w / 3;
+    for (let c = -1; c * step < span; c++) {
+      for (let j = 0; j < 3; j++) {
+        ctx.beginPath();
+        ctx.arc(c * step + (j % 2 ? step / 2 : 0), top + (j + 0.5) * step, step * 0.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  } else if (name === 'grid') {
+    const step = w / 3;
+    ctx.lineWidth = Math.max(0.6, w * 0.035);
+    ctx.beginPath();
+    for (let x = left; x < length + 8; x += step) {
+      ctx.moveTo(x, top);
+      ctx.lineTo(x, top + w);
+    }
+    for (let j = 0; j <= 3; j++) {
+      ctx.moveTo(left, top + j * step);
+      ctx.lineTo(left + span, top + j * step);
+    }
+    ctx.stroke();
+  } else if (name === 'stripe') {
+    const gap = w * 0.5;
+    for (let x = left - w; x < length + 8; x += gap) {
+      ctx.beginPath();
+      ctx.moveTo(x, top + w);
+      ctx.lineTo(x + w * 0.22, top + w);
+      ctx.lineTo(x + w + w * 0.22, top);
+      ctx.lineTo(x + w, top);
+      ctx.fill();
+    }
+  } else if (name === 'gingham') {
+    const cell = w / 4;
+    ctx.globalAlpha *= 0.4;
+    for (let i = 0; i * cell < span; i += 2) ctx.fillRect(left + i * cell, top, cell, w);
+    for (let j = 0; j < 4; j += 2) ctx.fillRect(left, top + j * cell, span, cell);
+  } else {
+    ctx.lineWidth = Math.max(0.7, w * 0.07);
+    ctx.lineCap = 'round';
+    for (let k = 0; k < 3; k++) {
+      const y = top + (k + 0.5) * (w / 3);
+      ctx.beginPath();
+      for (let x = left; x <= length + 8; x += 1) {
+        const v = y + Math.sin((x / (w * 0.5)) * Math.PI * 2) * w * 0.07;
+        if (x === left) ctx.moveTo(x, v);
+        else ctx.lineTo(x, v);
+      }
+      ctx.stroke();
+    }
+  }
+}
+
+function paintTape(ctx, item, length, onLoad) {
+  const w = item.size;
+  ctx.save();
+  if (item.blob) {
+    const entry = loadImage(item.blob);
+    if (entry.img) for (let x = -w; x < length + w; x += w) ctx.drawImage(entry.img, x, -w / 2, w, w);
+    else {
+      ctx.fillStyle = '#e5e7eb';
+      ctx.fillRect(-8, -w / 2, length + 16, w);
+      if (onLoad) entry.promise.then(onLoad, () => setTimeout(onLoad, 3500));
+    }
+  } else if (MOTIFS[item.skin]) paintMotif(ctx, item.skin, length, w);
+  else {
+    ctx.fillStyle = item.skin?.startsWith('#') ? item.skin : TAPE_SOLIDS[0];
+    ctx.fillRect(-8, -w / 2, length + 16, w);
+  }
+  ctx.restore();
+}
+
+function drawTape(ctx, item, onLoad) {
+  const { x1, y1, x2, y2, size: w } = item;
+  const length = Math.hypot(x2 - x1, y2 - y1);
+  if (length < 1) return;
+  const amp = Math.min(3, w * 0.12);
+  const teeth = Math.max(3, Math.round(w / 5));
+  ctx.save();
+  ctx.translate(x1, y1);
+  ctx.rotate(Math.atan2(y2 - y1, x2 - x1));
+  const path = new Path2D();
+  for (let i = 0; i <= teeth; i++) {
+    const x = i % 2 ? -amp : 0;
+    const y = -w / 2 + (w * i) / teeth;
+    if (i) path.lineTo(x, y);
+    else path.moveTo(x, y);
+  }
+  for (let i = teeth; i >= 0; i--) path.lineTo(length + (i % 2 ? amp : 0), -w / 2 + (w * i) / teeth);
+  path.closePath();
+  ctx.save();
+  ctx.clip(path);
+  paintTape(ctx, item, length, onLoad);
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(0, 0, 0, .16)';
+  ctx.lineWidth = 0.8;
+  ctx.lineJoin = 'round';
+  ctx.stroke(path);
+  ctx.restore();
+}
+
+const swatches = new Map();
+export function tapeSwatch(skin, blob, px, onReady) {
+  const key = `${blob ?? skin}:${px}`;
+  let canvas = swatches.get(key);
+  if (canvas?.ready) return canvas;
+  if (!canvas) {
+    canvas = document.createElement('canvas');
+    canvas.width = canvas.height = px;
+    swatches.set(key, canvas);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, px, px);
+  const item = { skin, blob, size: px };
+  ctx.translate(0, px / 2);
+  paintTape(ctx, item, px, onReady);
+  canvas.ready = !blob || Boolean(loadImage(blob).img);
+  return canvas;
+}
+
 export function drawItem(ctx, item, onLoad, playing, label) {
-  if (item.type === 'audio') drawIcon(ctx, item, onLoad, playing ? 'pause-box' : 'play-box');
+  if (item.type === 'tape') drawTape(ctx, item, onLoad);
+  else   if (item.type === 'audio') drawIcon(ctx, item, onLoad, playing ? 'pause-box' : 'play-box');
   else if (item.type === 'memo') drawIcon(ctx, item, onLoad, 'memo');
   else if (item.type === 'mark') drawMark(ctx, item);
   else if (item.type === 'link') drawLink(ctx, item, label ?? '↗');

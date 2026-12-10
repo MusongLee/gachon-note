@@ -2,7 +2,8 @@ import * as store from './store.js';
 import * as sync from './sync.js';
 import * as pdf from './pdf.js';
 import { pagesOf, itemsOf, recordingsOf, newPage, pdfPages } from './model.js';
-import { drawItem, drawStroke, drawTemplate, textHeight, linkWidth, MARK_COLORS, FONT } from './render.js';
+import { drawItem, drawStroke, drawTemplate, textHeight, linkWidth, MARK_COLORS, FONT, TAPE_SOLIDS, TAPE_PATTERNS, tapeSwatch } from './render.js';
+import { cropSquare } from './cropper.js';
 import { display, displayPopup } from './display.js';
 import { memoPopup, linkPopup, translatePopup, webAddress } from './popups.js';
 import { search } from './search.js';
@@ -18,9 +19,10 @@ import { configured, stale, renew } from './auth.js';
 import * as pdftext from './pdftext.js';
 import { tabStrip, rememberPage } from './tabs.js';
 
-const TOOLS = [['pen', 'Pen'], ['hl', 'Highlighter'], ['eraser', 'Eraser'], ['shape', 'Shapes'], ['text', 'Text Box']];
-const COLORS = ['#111827', '#dc2626', '#2563eb', '#16a34a', '#9333ea', '#ea580c', '#facc15', '#ffffff'];
-const TINTED = { pen: 'color', hl: 'hlColor', 'mark-hl': 'markColor' };
+const TOOLS = [['pen', 'Pen'], ['hl', 'Highlighter'], ['eraser', 'Eraser'], ['shape', 'Shapes'], ['text', 'Text Box'], ['tape', 'Masking Tape']];
+const PEN_COLORS = ['#111827', '#dc2626', '#2563eb', '#9333ea', '#16a34a'];
+const HL_COLORS = ['#facc15', '#f472b6', '#a3e635', '#38bdf8', '#fb923c'];
+const TINTED = { pen: 'color', hl: 'hlColor', 'mark-hl': 'markColor', tape: 'tape' };
 const PAGE_GAP = 18;
 const MARGIN = 12;
 const FIT_GAP = 28;
@@ -29,7 +31,7 @@ const ERASERS = [[6, 'Small', 12], [12, 'Medium', 20], [24, 'Large', 30]];
 const AUDIO = { size: 36, min: 24, max: 72 };
 const MARKS = [['mark-hl', 'Highlight text'], ['mark-ul', 'Underline text'], ['mark-st', 'Strikethrough text']];
 const MEMO = 23;
-const MARKER_COLORS = ['#e5ff00', '#4ade80', '#60a5fa', '#f472b6', '#fb923c', '#c084fc'];
+const MARKER_COLORS = HL_COLORS;
 const LINK_HEIGHT = 22;
 const FIXED = ['image', 'audio', 'mark', 'memo', 'link'];
 const sessions = new Map();
@@ -49,8 +51,16 @@ const prefs = {
   eraser: 'partial',
   finger: false,
   markColor: MARKER_COLORS[0],
+  recent: {},
+  tape: TAPE_SOLIDS[0],
+  tapeSize: 18,
   ...stored,
   ...(stored.version !== 2 && { eraser: 'partial', version: 2 })
+};
+if (prefs.markColor === '#e5ff00') prefs.markColor = MARKER_COLORS[0];
+const recentOf = (key, colors) => {
+  const color = prefs.recent?.[key] ?? prefs[key];
+  return colors.includes(color) ? null : color;
 };
 if (![...TOOLS, ...MARKS].some(([id]) => id === prefs.tool)) prefs.tool = null;
 if (!ERASERS.some(([size]) => size === prefs.eraserSize)) prefs.eraserSize = 12;
@@ -102,6 +112,8 @@ export function openEditor(root, docId, startPage) {
   let momentum = 0;
   let buttonPointer = '';
   let popOpen = false;
+  let tapeDeleting = false;
+  const revealed = new Set();
   let rendering = false;
   let renderTimer = 0;
   const backgrounds = new Map();
@@ -246,7 +258,7 @@ export function openEditor(root, docId, startPage) {
       return;
     }
     const row = ([label, name, action]) => el('button', { onclick: action }, icon(name), el('span', {}, label));
-    const colors = el('div', { class: 'marker-colors' }, MARKER_COLORS.map((color) => el('button', {
+    const colors = el('div', { class: 'marker-colors' }, [...MARKER_COLORS, recentOf('markColor', MARKER_COLORS)].filter(Boolean).map((color) => el('button', {
       class: `swatch${prefs.markColor === color ? ' on' : ''}`,
       style: `background:${color}`,
       'aria-label': `Highlight in ${color}`,
@@ -1237,6 +1249,7 @@ export function openEditor(root, docId, startPage) {
         const unheard = playback && item.t > playback.time && item.t <= playback.rec.start + playback.rec.dur * 1000;
         if (item.type === 'audio') ctx.globalAlpha = !prefs.tool && selection.has(item.id) ? 1 : 0.4;
         else ctx.globalAlpha = unheard ? 0.18 : 1;
+        if (item.type === 'tape' && revealed.has(item.id)) ctx.globalAlpha *= 0.12;
         for (const part of shown) drawItem(ctx, part, draw, part.type === 'audio' && isPlaying(part), part.type === 'link' ? linkLabel(part) : undefined);
       }
       ctx.restore();
@@ -1281,7 +1294,7 @@ export function openEditor(root, docId, startPage) {
         ctx.rect(image.x, image.y, image.w, image.h);
         ctx.clip();
         for (const above of list.slice(index)) {
-          ctx.globalAlpha = above.type === 'audio' ? 0.4 : 1;
+          ctx.globalAlpha = above.type === 'audio' ? 0.4 : above.type === 'tape' && revealed.has(above.id) ? 0.12 : 1;
           if (above === pending?.item && above.type === 'stroke') drawStroke(ctx, above, true);
           else drawItem(ctx, above, draw, false, above.type === 'link' ? linkLabel(above) : undefined);
         }
@@ -1419,22 +1432,93 @@ export function openEditor(root, docId, startPage) {
     draw();
   }
 
-  function swatches(key, colors = COLORS, picked) {
+  const tapeSkins = () => store.all('tapeskin').sort((a, b) => a.t - b.t);
+  function tapeSkin() {
+    const photo = prefs.tape.startsWith('photo:') ? store.get(prefs.tape.slice(6)) : null;
+    if (photo) return { blob: photo.blob };
+    return { skin: prefs.tape.startsWith('photo:') ? TAPE_SOLIDS[0] : prefs.tape };
+  }
+  function tapePaint() {
+    const { skin } = tapeSkin();
+    if (!skin) return '#ffffff';
+    return skin.startsWith('#') ? skin : `url(${tapeSwatch(skin, undefined, 48).toDataURL()}) center / cover`;
+  }
+
+  async function addTapePhoto() {
+    const [file] = await pickFile('image/*');
+    if (!file) return;
+    const blob = await cropSquare(file);
+    if (!blob) return;
+    const id = uid();
+    const blobId = await store.addBlob(blob);
+    await store.put([{ id, kind: 'tapeskin', blob: blobId, t: Date.now() }]);
+    prefs.tape = `photo:${id}`;
+    savePrefs();
+    renderOptions();
+  }
+
+  async function removeTapePhoto(skin) {
+    if (!await confirmDialog('Delete this tape? Tapes already on pages stay')) return;
+    await store.remove([skin.id]);
+    if (prefs.tape === `photo:${skin.id}`) prefs.tape = TAPE_SOLIDS[0];
+    if (!tapeSkins().length) tapeDeleting = false;
+    savePrefs();
+    renderOptions();
+  }
+
+  function tapeOptions() {
+    const choose = (id) => { prefs.tape = id; savePrefs(); popOpen = false; renderOptions(); };
+    const face = (skin, blob) => {
+      const url = tapeSwatch(skin, blob, 56, () => renderOptions()).toDataURL();
+      return `background:url(${url}) center / cover`;
+    };
+    const cell = (id, skin, blob, extra) => el('div', { class: 'tape-cell' },
+      el('button', { class: `tape-swatch${prefs.tape === id ? ' on' : ''}`, style: face(skin, blob), 'aria-label': 'Tape', onclick: () => choose(id) }),
+      extra ?? null);
+    const photos = tapeSkins();
+    return [
+      el('div', { class: 'tape-head' },
+        el('span', {}, 'Masking Tape'),
+        photos.length ? el('button', {
+          class: `bare tape-del${tapeDeleting ? ' on' : ''}`, 'aria-label': tapeDeleting ? 'Done' : 'Delete photo tapes', title: tapeDeleting ? 'Done' : 'Delete photo tapes',
+          onclick: () => { tapeDeleting = !tapeDeleting; renderOptions(); }
+        }, tapeDeleting ? 'Done' : icon('trash')) : null),
+      el('div', { class: 'tape-grid' }, TAPE_SOLIDS.map((color) => cell(color, color))),
+      el('div', { class: 'tape-grid' },
+        TAPE_PATTERNS.map((name) => cell(name, name)),
+        el('button', { class: 'tape-add', 'aria-label': 'Add photo tape', title: 'Add photo tape', onclick: addTapePhoto }, icon('add')),
+        photos.map((skin) => cell(`photo:${skin.id}`, undefined, skin.blob, tapeDeleting
+          ? el('button', { class: 'tape-x', 'aria-label': 'Delete this tape', onclick: () => removeTapePhoto(skin) }, '×') : null))),
+      el('div', { class: 'row' }, slider('Width', 'tapeSize', 8, 48, 2))
+    ];
+  }
+
+  function toggleTape(page, x, y) {
+    const hit = [...items(page)].reverse().find((i) => i.type === 'tape' && hits(i, x, y, 0));
+    if (!hit) return false;
+    if (!revealed.delete(hit.id)) revealed.add(hit.id);
+    draw();
+    return true;
+  }
+
+  function swatches(key, colors = PEN_COLORS, picked) {
     const apply = (color) => {
       prefs[key] = color;
+      if (!colors.includes(color)) (prefs.recent ||= {})[key] = color;
       picked?.();
       savePrefs();
-      if (selection.size) commit(selected().filter((i) => i.type !== 'image').map((i) => ({ ...i, color })));
+      if (selection.size) commit(selected().filter((i) => i.type !== 'image' && i.type !== 'tape').map((i) => ({ ...i, color })));
       renderOptions();
     };
     return [
-      ...colors.map((color) => el('button', {
+      ...[...colors, recentOf(key, colors)].filter(Boolean).map((color) => el('button', {
         class: `swatch${prefs[key] === color ? ' on' : ''}`,
         style: `background:${color}`,
         'aria-label': color,
         onclick: () => apply(color)
       })),
-      el('input', { type: 'color', value: prefs[key], onchange: (e) => apply(e.target.value) })
+      el('label', { class: 'picker', title: 'Custom color' },
+        el('input', { type: 'color', value: prefs[key], 'aria-label': 'Custom color', onchange: (e) => apply(e.target.value) }))
     ];
   }
 
@@ -1469,7 +1553,7 @@ export function openEditor(root, docId, startPage) {
       button.classList.toggle('on', on);
       button.setAttribute('aria-pressed', String(on));
       const key = TINTED[button.dataset.tool];
-      if (key) button.firstChild.style.setProperty('--c', prefs[key]);
+      if (key) button.firstChild.style.setProperty('--c', key === 'tape' ? tapePaint() : prefs[key]);
     }
     for (const button of editor.querySelectorAll('[data-place]')) {
       const on = button.dataset.place === placing;
@@ -1478,15 +1562,18 @@ export function openEditor(root, docId, startPage) {
     }
     hint.hidden = !placing;
     hint.textContent = `Tap where you want to insert ${placing === 'link' ? 'link' : 'note'}`;
-    const dotted = tool === 'pen' || tool === 'hl' || tool === 'eraser';
+    const dotted = tool === 'pen' || tool === 'hl' || tool === 'eraser' || tool === 'tape';
     const colorKey = tool === 'hl' ? 'hlColor' : 'color';
     if (dotted) {
       toolbar.querySelector(`[data-tool="${tool}"]`).after(dot);
-      dot.style.background = tool === 'eraser' ? '#9ca3af' : prefs[colorKey];
+      dot.style.background = tool === 'eraser' ? '#9ca3af' : tool === 'tape' ? tapePaint() : prefs[colorKey];
     } else dot.remove();
     pop.hidden = !(dotted && popOpen && mode === 'annotate');
+    pop.classList.toggle('tape-pop', tool === 'tape');
+    if (pop.hidden) tapeDeleting = false;
     if (!pop.hidden) {
-      if (tool === 'eraser') {
+      if (tool === 'tape') pop.replaceChildren(...tapeOptions());
+      else if (tool === 'eraser') {
         pop.replaceChildren(
           el('div', { class: 'row' }, segments('eraser', [['object', 'Whole'], ['partial', 'Partial']])),
           prefs.eraser === 'object' ? '' : el('div', { class: 'row sizes' }, ERASERS.map(([value, label, width]) => el('button', {
@@ -1496,7 +1583,7 @@ export function openEditor(root, docId, startPage) {
           }, el('i', { style: `width:${width}px;height:${width}px` })))));
       } else {
         pop.replaceChildren(
-          el('div', { class: 'row' }, swatches(colorKey, COLORS, () => { popOpen = false; })),
+          el('div', { class: 'row' }, swatches(colorKey, tool === 'hl' ? HL_COLORS : PEN_COLORS, () => { popOpen = false; })),
           el('div', { class: 'row' }, slider('Thickness', tool === 'pen' ? 'penSize' : 'hlSize', 0.5, 10, 0.5)),
           tool === 'pen'
             ? el('div', { class: 'row' }, el('span', {}, 'Tip sensitivity'), segments('pressure', [[false, 'Persistent'], [true, 'Variable']]))
@@ -1550,7 +1637,7 @@ export function openEditor(root, docId, startPage) {
     const copies = list.map((i) => ({
       ...transform(i, (x) => x + offset, (y) => y + offset, 1),
       ...identity(newItem({}, pageId)),
-      ...(!solo(i) && { group })
+      ...(grouped(i) && { group })
     }));
     commit(copies);
     select(copies, pageId);
@@ -1572,6 +1659,7 @@ export function openEditor(root, docId, startPage) {
   }
 
   const solo = (i) => FIXED.includes(i.type);
+  const grouped = (i) => !solo(i) && i.type !== 'tape';
 
   function tapSelect(point) {
     const slot = slotAt(point);
@@ -1582,17 +1670,25 @@ export function openEditor(root, docId, startPage) {
       const x = point[0] - slot.x;
       const y = point[1] - slot.y;
       const list = [...items(slot.page.id)].reverse();
+      const audio = list.some((i) => i.type === 'audio' && hits(i, x, y, 4 / view.s));
+      const top = !audio && list.find((i) => (i.type === 'tape' ? hits(i, x, y, 0) : !solo(i) && hits(i, x, y, 9 / view.s)));
+      if (top?.type === 'tape') {
+        if (!revealed.delete(top.id)) revealed.add(top.id);
+        renderOptions();
+        draw();
+        return;
+      }
       const hit = list.find((i) => i.type === 'audio' && hits(i, x, y, 4 / view.s))
-        ?? list.find((i) => !solo(i) && hits(i, x, y, 9 / view.s))
+        ?? list.find((i) => grouped(i) && hits(i, x, y, 9 / view.s))
         ?? list.find((i) => i.type === 'image' && hits(i, x, y, 0))
         ?? list.find((i) => i.type === 'mark' && hits(i, x, y, 3 / view.s));
       tapped = hit?.id;
       if (hit) {
         let group = [hit];
-        if (!solo(hit) && hit.group) group = list.filter((i) => i.group === hit.group);
-        else if (!solo(hit)) {
+        if (grouped(hit) && hit.group) group = list.filter((i) => i.group === hit.group);
+        else if (grouped(hit)) {
           const id = uid();
-          group = cluster(list.filter((i) => !solo(i) && !i.group), hit, GROUP_GAP);
+          group = cluster(list.filter((i) => grouped(i) && !i.group), hit, GROUP_GAP);
           store.put(group.map((i) => ({ ...i, group: id })));
         }
         selectionPage = slot.page.id;
@@ -1622,7 +1718,7 @@ export function openEditor(root, docId, startPage) {
       const next = parts.flatMap((part) => {
         if ((solo(part) && part.type !== 'mark') || part.type === 'text' || !hits(part, x, y, radius)) return [part];
         changed = true;
-        if (prefs.eraser === 'object' || part.type === 'shape' || part.type === 'mark') return [];
+        if (prefs.eraser === 'object' || part.type === 'shape' || part.type === 'tape' || part.type === 'mark') return [];
         const segments = [[]];
         for (const p of densify(part.pts, Math.max(1, radius / 3))) {
           if (dist(p[0], p[1], x, y) <= radius + part.size / 2) segments.push([]);
@@ -1738,7 +1834,9 @@ export function openEditor(root, docId, startPage) {
     if (!slot) return false;
     const [x, y] = [point[0] - slot.x, point[1] - slot.y].map(round);
     if (tool === 'text') gesture = { type: 'tap', id: e.pointerId, slot, point: [x, y] };
-    else if (tool === 'shape') {
+    else if (tool === 'tape') {
+      gesture = { type: 'shape', id: e.pointerId, slot, item: newItem({ type: 'tape', ...tapeSkin(), size: prefs.tapeSize, x1: x, y1: y, x2: x, y2: y }, slot.page.id) };
+    } else if (tool === 'shape') {
       gesture = { type: 'shape', id: e.pointerId, slot, item: newItem({ type: 'shape', shape: prefs.shape, color: prefs.color, size: prefs.size, x1: x, y1: y, x2: x, y2: y }, slot.page.id) };
     } else {
       const hl = tool === 'hl';
@@ -1971,6 +2069,13 @@ export function openEditor(root, docId, startPage) {
       Object.assign(gesture.item, anchor
         ? { x2: round(anchor.x2 + x - anchor.at[0]), y2: round(anchor.y2 + y - anchor.at[1]) }
         : { x2: round(x), y2: round(y) });
+      if (gesture.item.type === 'tape') {
+        const { x1, y1, x2, y2 } = gesture.item;
+        const dx = Math.abs(x2 - x1);
+        const dy = Math.abs(y2 - y1);
+        if (dx > 12 && dy < dx * 0.07) gesture.item.y2 = y1;
+        else if (dy > 12 && dx < dy * 0.07) gesture.item.x2 = x1;
+      }
       paintLive();
     } else if (gesture.type === 'erase') erase(toWorld(e));
     else if (gesture.type === 'move' || gesture.type === 'scale') {
@@ -2003,7 +2108,10 @@ export function openEditor(root, docId, startPage) {
       commit([gesture.item]);
     } else if (gesture.type === 'shape') {
       const { x1, y1, x2, y2 } = gesture.item;
-      if (gesture.original) {
+      if (gesture.item.type === 'tape') {
+        if (dist(x1, y1, x2, y2) >= 12) commit([gesture.item]);
+        else toggleTape(gesture.slot.page.id, x1, y1);
+      } else if (gesture.original) {
         const { original } = gesture;
         if (original.pts.length > 1) original.pts = smoothStroke(original.pts, view.s);
         commit([original]);

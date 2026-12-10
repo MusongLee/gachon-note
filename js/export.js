@@ -20,7 +20,7 @@ function makeCanvas(w, h, scale) {
 }
 
 const printable = (pageId) => itemsOf(pageId).filter((i) => !['audio', 'memo', 'link'].includes(i.type));
-const preload = (items) => Promise.all(items.filter((i) => i.type === 'image').map((i) => loadImage(i.blob).promise));
+const preload = (items) => Promise.all(items.filter((i) => i.blob).map((i) => loadImage(i.blob).promise));
 
 export async function pageCanvas(page, scale = 2) {
   const items = printable(page.id);

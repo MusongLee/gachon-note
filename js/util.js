@@ -30,7 +30,7 @@ export function toast(message) {
   setTimeout(() => node.remove(), 3200);
 }
 
-function openDialog(title, body, actions) {
+export function openDialog(title, body, actions) {
   return new Promise((resolve) => {
     const dialog = el('dialog', { class: 'dialog' });
     const close = (value) => {

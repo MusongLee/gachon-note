@@ -34,6 +34,7 @@ export function densify(points, step) {
 
 export function outline(item) {
   if (item.type === 'stroke') return item.pts;
+  if (item.type === 'tape') return [[item.x1, item.y1], [item.x2, item.y2]];
   if (item.type === 'shape') {
     const { x1, y1, x2, y2 } = item;
     if (item.shape === 'rect') return [[x1, y1], [x2, y1], [x2, y2], [x1, y2], [x1, y1]];
@@ -82,14 +83,14 @@ export function hits(item, x, y, radius) {
 export function transform(item, fx, fy, scale) {
   const out = structuredClone(item);
   if (out.type === 'stroke') out.pts = out.pts.map(([x, y, p]) => [fx(x), fy(y), p]);
-  else if (out.type === 'shape') {
+  else if (out.type === 'shape' || out.type === 'tape') {
     Object.assign(out, { x1: fx(out.x1), y1: fy(out.y1), x2: fx(out.x2), y2: fy(out.y2) });
   } else if (out.type === 'mark') out.rects = out.rects.map(([x0, y0, x1, y1]) => [fx(x0), fy(y0), fx(x1), fy(y1)]);
   else {
     Object.assign(out, { x: fx(out.x), y: fy(out.y), w: out.w * scale, h: out.h * scale });
     if (out.type === 'text') out.size *= scale;
   }
-  if (out.type === 'stroke' || out.type === 'shape') out.size *= scale;
+  if (out.type === 'stroke' || out.type === 'shape' || out.type === 'tape') out.size *= scale;
   return out;
 }
 
