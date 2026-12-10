@@ -311,8 +311,8 @@ span.avatar { display: grid; place-items: center; background: var(--blue); color
 .card .check { top: 10px; left: 10px; }
 .library .bar.sub button:not(.primary) { background: var(--tint); border-color: transparent; }
 .library .bar.sub button:not(.primary):active { background: var(--tab); }
-@keyframes nudge { 0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(220, 38, 38, .35); } 50% { transform: scale(1.08); box-shadow: 0 0 0 6px rgba(220, 38, 38, 0); } }
-.sync[data-status="expired"] { background: #fff1f1; font-weight: 600; animation: nudge 1.6s ease-in-out 6; }
+@keyframes nudge { 0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(220, 38, 38, .35); } 50% { transform: scale(1.06); box-shadow: 0 0 0 6px rgba(220, 38, 38, 0); } }
+.sync[data-status="expired"] { background: #fff1f1; font-weight: 600; animation: nudge 2.4s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .sync[data-status="expired"] { animation: none; } }
 .editor > .modes { padding-top: calc(6px + var(--top)); background: var(--pane); }
 .modes .lead { position: absolute; left: 8px; bottom: 0; display: flex; align-items: center; gap: 2px; }
@@ -331,4 +331,13 @@ span.avatar { display: grid; place-items: center; background: var(--blue); color
 .editor > .modes { min-height: calc(46px + var(--top)); padding-bottom: 6px; border-bottom: 1px solid var(--line); }
 .modes .lead, .modes .extras { bottom: 6px; }
 .tool-bar { padding-top: 6px; padding-bottom: 6px; }
-.tool-bar .fixed { margin-left: 12px; }
+.tool-bar::before { content: ''; flex: 0 0 124px; }
+.tool-bar .fixed { flex: 0 0 124px; justify-content: flex-end; margin: 0; }
+.menu, .menu-layer, .editor button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+@media (max-width: 900px) {
+  .tool-bar { padding-left: 6px; padding-right: 6px; }
+  .tool-bar::before, .tool-bar .fixed { flex-basis: 104px; }
+  .tool-bar .fixed .divider { margin: 0 4px; }
+  .tool-bar .tools { gap: 2px; }
+  .tools button[data-tool], .tool-bar .tools .iconic { padding: 5px 8px; }
+}
