@@ -93,7 +93,7 @@ export function dropdown(anchor, options) {
       disabled: o.disabled,
       class: [o.checked && 'checked', o.danger && 'danger'].filter(Boolean).join(' '),
       onclick: () => close(o.value)
-    }, o.label)));
+    }, o.icon ? icon(o.icon) : null, o.label)));
     const layer = el('div', { class: 'menu-layer', onclick: (e) => { if (e.target === layer) close(); } }, menu);
     document.body.append(layer);
     const below = box.bottom + 6;

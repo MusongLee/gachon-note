@@ -314,3 +314,21 @@ span.avatar { display: grid; place-items: center; background: var(--blue); color
 @keyframes nudge { 0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(220, 38, 38, .35); } 50% { transform: scale(1.08); box-shadow: 0 0 0 6px rgba(220, 38, 38, 0); } }
 .sync[data-status="expired"] { background: #fff1f1; font-weight: 600; animation: nudge 1.6s ease-in-out 6; }
 @media (prefers-reduced-motion: reduce) { .sync[data-status="expired"] { animation: none; } }
+.editor > .modes { padding-top: calc(6px + var(--top)); background: var(--pane); }
+.modes .lead { position: absolute; left: 8px; bottom: 0; display: flex; align-items: center; gap: 2px; }
+.modes .lead button:not(.sync), .modes .lead button:not(.sync):first-child, .modes .lead button:not(.sync):last-child { background: none; border: 0; border-radius: 8px; padding: 5px 7px; color: var(--soft); }
+.modes .lead .icon { width: 23px; height: 23px; }
+.modes .lead .sync { margin-left: 6px; padding: 3px 10px; border: 1px solid var(--edge); border-radius: 999px; background: #fff; color: var(--soft); }
+.modes .lead .sync[data-status="expired"], .modes .lead .sync[data-status="error"] { border-color: #dc2626; color: #dc2626; background: #fff1f1; }
+.tool-bar .fixed { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.tool-bar .fixed .divider { margin: 0 10px; }
+.history-menu button { display: flex; align-items: center; gap: 10px; }
+.history-menu .icon, .more-menu button .icon { width: 20px; height: 20px; }
+.more-menu button { display: flex; align-items: center; gap: 12px; width: 100%; }
+.more-menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+.menu button:has(.icon) { display: flex; align-items: center; gap: 12px; }
+.menu button .icon { width: 20px; height: 20px; flex-shrink: 0; }
+.editor > .modes { min-height: calc(46px + var(--top)); padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.modes .lead, .modes .extras { bottom: 6px; }
+.tool-bar { padding-top: 6px; padding-bottom: 6px; }
+.tool-bar .fixed { margin-left: 12px; }

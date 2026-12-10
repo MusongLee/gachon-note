@@ -12,7 +12,7 @@ import { smoothStroke, smoothingControl } from './smooth.js';
 import { bounds, hits, densify, dist, transform, cluster } from './geometry.js';
 import { createRecorder, createPlayer } from './audio.js';
 import { exportDoc, exportImage, pageCanvas } from './export.js';
-import { el, uid, toast, ask, confirmDialog, pickFile, debounce, icon, tinted, dropdown, popover, download } from './util.js';
+import { el, uid, toast, confirmDialog, pickFile, debounce, icon, tinted, dropdown, popover, download } from './util.js';
 import { syncBadge } from './status.js';
 import { configured, stale, renew } from './auth.js';
 import * as pdftext from './pdftext.js';
@@ -123,7 +123,6 @@ export function openEditor(root, docId, startPage) {
   const photos = el('canvas', { class: 'photos' });
   const stage = el('div', { class: 'stage' }, base, photos, live);
   const side = el('aside', { class: 'side', hidden: true });
-  const title = el('span', { class: 'doc-title' });
   const pageChip = el('button', { class: 'page-chip', onclick: openJump });
   const jumper = el('form', { class: 'jumper', hidden: true, onsubmit: jump },
     el('input', { type: 'text', inputmode: 'numeric', pattern: '[0-9]*', placeholder: 'Page number', 'aria-label': 'Page number' }),
@@ -141,15 +140,37 @@ export function openEditor(root, docId, startPage) {
     onclick: () => setTool(id)
   }, TINTED[id] ? tinted(id) : icon(id));
   const placeButton = (kind, label) => el('button', { class: 'iconic', 'data-place': kind, 'aria-label': label, title: label, onclick: () => setPlacing(kind) }, icon(kind));
+  const iconButton = (name, label, onclick) => el('button', { class: 'iconic', 'aria-label': label, title: label, onclick }, icon(name));
   const toolbar = el('div', { class: 'tools' },
     TOOLS.map(toolButton),
     el('span', { class: 'divider' }),
     isBoard ? null : MARKS.map(toolButton),
-    placeButton('memo', 'Memo'));
-  const iconButton = (name, label, onclick) => el('button', { class: 'iconic', 'aria-label': label, title: label, onclick }, icon(name));
+    placeButton('memo', 'Memo'),
+    iconButton('photo', 'Photo', addImage));
   const recordButton = iconButton('record', 'Record', toggleRecording);
-  const undoButton = iconButton('undo', 'Undo', () => history(undoStack, redoStack, 'before'));
   const redoButton = iconButton('redo', 'Redo', () => history(redoStack, undoStack, 'after'));
+  let undoHold = 0;
+  let undoHeld = false;
+  const undoButton = el('button', {
+    class: 'iconic', 'aria-label': 'Undo', title: 'Undo',
+    onpointerdown: () => {
+      undoHeld = false;
+      clearTimeout(undoHold);
+      undoHold = setTimeout(() => {
+        undoHeld = true;
+        const close = popover(undoButton, 'history-menu',
+          el('button', { disabled: !undoStack.length, onclick: () => { close(); history(undoStack, redoStack, 'before'); } }, icon('undo'), 'Undo'),
+          el('button', { disabled: !redoStack.length, onclick: () => { close(); history(redoStack, undoStack, 'after'); } }, icon('redo'), 'Redo'));
+      }, 450);
+    },
+    onpointerup: () => clearTimeout(undoHold),
+    onpointerleave: () => clearTimeout(undoHold),
+    oncontextmenu: (e) => e.preventDefault(),
+    onclick: () => {
+      if (!undoHeld) history(undoStack, redoStack, 'before');
+      undoHeld = false;
+    }
+  }, icon('undo'));
   const bare = (name, label, onclick) => el('button', { class: 'bare', 'aria-label': label, title: label, onclick }, icon(name));
   const pageTools = el('div', { class: 'tools' },
     iconButton('page-add', 'Add Page', addMenu),
@@ -176,30 +197,25 @@ export function openEditor(root, docId, startPage) {
       bookmarkHeld = false;
     }
   }, icon('bookmark'));
-  const extras = isBoard ? null : el('div', { class: 'extras' },
-    bare('search', 'Search', () => toggleRight('search')),
-    bookmarkButton,
-    el('button', { class: 'bare list-button', 'aria-label': 'Bookmark list', title: 'Bookmark list', onclick: () => toggleRight('bookmarks') }, '▾'),
-    bare('text-size', 'View Settings', (e) => displayPopup(e.currentTarget, applyDisplay)));
-  const modes = el('div', { class: 'bar modes' }, pills, extras);
+  const moreButton = bare('more', 'More', (e) => moreMenu(e.currentTarget));
+  const extras = el('div', { class: 'extras' },
+    isBoard ? null : [
+      bare('search', 'Search', () => toggleRight('search')),
+      bookmarkButton,
+      el('button', { class: 'bare list-button', 'aria-label': 'Bookmark list', title: 'Bookmark list', onclick: () => toggleRight('bookmarks') }, '▾'),
+      bare('text-size', 'View Settings', (e) => displayPopup(e.currentTarget, applyDisplay))],
+    moreButton);
+  const lead = el('div', { class: 'lead' },
+    bare('back', 'My Files', () => { location.hash = ''; }),
+    isBoard ? null : bare('pages', 'Page Thumbnails', () => togglePanel('pages')),
+    syncBadge(signal));
+  const modes = el('div', { class: 'bar modes' }, lead, pills, extras);
   const tabs = tabStrip(docId);
 
   root.replaceChildren(el('div', { class: 'editor' },
-    el('header', { class: 'bar' },
-      bare('back', 'My Files', () => { location.hash = ''; }),
-      title,
-      bare('rename', 'Rename', rename),
-      isBoard ? null : bare('pages', 'Page Thumbnails', () => togglePanel('pages')),
-      syncBadge(signal),
-      el('span', { class: 'spacer' }),
-      undoButton, redoButton,
-      iconButton('photo', 'Photo', addImage),
-      recordButton,
-      iconButton('recordings', 'Recordings', () => togglePanel('recordings')),
-      iconButton('share', 'Export', (e) => exportMenu(e.currentTarget)),
-      iconButton('settings', 'Settings', (e) => popover(e.currentTarget, 'settings-menu', smoothingControl(), snapSwitch(), pencilSwitch()))),
     modes,
-    el('div', { class: 'bar sub tool-bar' }, toolbar, pageTools),
+    el('div', { class: 'bar sub tool-bar' }, toolbar, pageTools,
+      el('div', { class: 'fixed' }, recordButton, el('span', { class: 'divider' }), undoButton)),
     tabs.node,
     el('div', { class: 'body' }, side, stage, el('aside', { class: 'side right', hidden: true })),
     el('div', { class: 'dimmer' })
@@ -796,11 +812,6 @@ export function openEditor(root, docId, startPage) {
     toolbar.hidden = mode !== 'annotate';
     pageTools.hidden = mode !== 'page';
     renderOptions();
-  }
-
-  async function rename() {
-    const name = await ask('Rename', store.get(docId).title);
-    if (name && !signal.aborted) await store.patch(docId, { title: name });
   }
 
   function showChip() {
@@ -2220,12 +2231,7 @@ export function openEditor(root, docId, startPage) {
       el('div', { class: 'menu-row' }, button('Move earlier', () => movePage(-1), at <= 0), button('Move later', () => movePage(1), at >= pages.length - 1)));
   }
 
-  async function exportMenu(anchor) {
-    const action = await dropdown(anchor, [
-      { label: 'Whole PDF', value: 'pdf' },
-      { label: 'Current page (PNG)', value: 'png' }
-    ]);
-    if (!action) return;
+  async function runExport(action) {
     toast('Exporting');
     try {
       if (action === 'pdf') await exportDoc(docId);
@@ -2234,6 +2240,16 @@ export function openEditor(root, docId, startPage) {
       console.warn(error);
       toast('Export failed. Try again after sync finishes');
     }
+  }
+
+  function moreMenu(anchor) {
+    const row = (name, label, action) => el('button', { onclick: () => { close(); action(); } }, icon(name), label);
+    const close = popover(anchor, 'settings-menu more-menu',
+      row('share', 'Export as PDF', () => runExport('pdf')),
+      row('photo', 'Export page as PNG', () => runExport('png')),
+      row('recordings', 'Recordings', () => togglePanel('recordings')),
+      el('hr', {}),
+      smoothingControl(), snapSwitch(), pencilSwitch());
   }
 
   const player = createPlayer((state) => {
@@ -2488,10 +2504,6 @@ export function openEditor(root, docId, startPage) {
   }
   const refreshPanel = debounce(() => { if (!signal.aborted) renderPanel(); }, 500);
 
-  function renderHeader() {
-    title.textContent = store.get(docId).title;
-  }
-
   const unsubscribe = store.onChange((changed) => {
     index = null;
     if (source && !store.get(source)) {
@@ -2517,7 +2529,6 @@ export function openEditor(root, docId, startPage) {
       else cancelGesture();
     }
     for (const id of selection) if (!store.get(id)) selection.delete(id);
-    renderHeader();
     tabs.render();
     updateBookmark();
     if (right === 'bookmarks' && !rightSide.contains(document.activeElement?.closest('input'))) renderRight();
@@ -2538,7 +2549,6 @@ export function openEditor(root, docId, startPage) {
   observer.observe(stage);
   updateHistoryButtons();
   setMode(mode);
-  renderHeader();
   updateBookmark();
   applyDisplay();
   if (!page) toast('Syncing pages');

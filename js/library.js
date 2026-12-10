@@ -152,12 +152,12 @@ export function openLibrary(root, user, onSignOut) {
       return;
     }
     const action = await dropdown(box, [
-      { label: 'Rename', value: 'rename' },
-      { label: doc.fav ? 'Remove from Favorites' : 'Add to Favorites', value: 'fav' },
-      { label: 'Move to folder', value: 'move' },
-      { label: 'Duplicate', value: 'copy' },
-      { label: 'Export as PDF', value: 'export' },
-      { label: 'Move to Trash', value: 'trash', danger: true }
+      { label: 'Rename', value: 'rename', icon: 'rename' },
+      { label: doc.fav ? 'Remove from Favorites' : 'Add to Favorites', value: 'fav', icon: 'favorite' },
+      { label: 'Move to', value: 'move', icon: 'folder' },
+      { label: 'Duplicate', value: 'copy', icon: 'copy' },
+      { label: 'Export as PDF', value: 'export', icon: 'download' },
+      { label: 'Move to Trash', value: 'trash', danger: true, icon: 'trash' }
     ]);
     if (action === 'rename') {
       const title = await ask('Rename', doc.title);
