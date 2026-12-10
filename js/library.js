@@ -182,17 +182,22 @@ export function openLibrary(root, user, onSignOut) {
     render();
   }
 
-  async function folderMenu(e) {
-    const folder = store.get(state.folder);
-    const action = await dropdown(e.currentTarget, [{ label: 'Add from My Files', value: 'add' }, { label: 'Rename', value: 'rename' }, { label: 'Delete folder', value: 'delete', danger: true }]);
+  async function folderMenu(folder, anchor) {
+    const inside = state.folder === folder.id;
+    const action = await dropdown(anchor, [
+      ...(inside ? [{ label: 'Add from My Files', value: 'add', icon: 'add' }] : []),
+      { label: 'Rename', value: 'rename', icon: 'rename' },
+      { label: 'Delete folder', value: 'delete', danger: true, icon: 'trash' }]);
     if (action === 'add') await addFromAll();
     else if (action === 'rename') {
       const name = await ask('Folder name', folder.name);
       if (name) await store.patch(folder.id, { name });
     } else if (action === 'delete' && await confirmDialog('Delete this folder? Its documents are kept')) {
       await store.put(store.all('doc', (d) => d.folder === folder.id).map((d) => ({ ...d, folder: null })));
-      state.section = 'all';
-      state.folder = null;
+      if (inside) {
+        state.section = 'all';
+        state.folder = null;
+      }
       await store.remove([folder.id]);
     }
   }
@@ -316,7 +321,7 @@ export function openLibrary(root, user, onSignOut) {
       if (state.section === 'fav') return d.fav;
       if (state.section === 'folder') return d.folder === state.folder;
       if (state.section === 'recent') return opened[d.id] > 0;
-      return true;
+      return !d.folder || !store.get(d.folder);
     }).sort(order).slice(0, recent ? 20 : Infinity);
 
     shown = docs;
@@ -346,14 +351,26 @@ export function openLibrary(root, user, onSignOut) {
     } else {
       heading.classList.remove('selecting');
       heading.replaceChildren(
+        folder && !query ? el('button', { class: 'bare crumb', onclick: () => { Object.assign(state, { section: 'all', folder: null }); render(); } }, 'My Files', el('span', {}, '\u203a')) : '',
         query ? 'Search results' : folder ? folder.name : TITLES[state.section] ?? TITLES.all,
-        folder && !query ? el('button', { onclick: folderMenu }, 'Folder options') : '',
+        folder && !query ? el('button', { onclick: (e) => folderMenu(folder, e.currentTarget) }, 'Folder options') : '',
         el('span', { class: 'spacer' }),
+        state.section === 'all' && !query ? el('button', { class: 'labelled', onclick: newFolder }, icon('folder'), 'New Folder') : '',
         docs.length ? el('button', { class: 'labelled', onclick: () => { picked = new Set(); render(); } }, 'Select') : '',
         recent ? '' : el('button', { class: 'labelled sort', onclick: sortMenu }, icon('sort'), SORTS[sort]));
     }
 
-    grid.replaceChildren(...(docs.length ? docs.map((doc) => el('article', { class: `card${picked?.has(doc.id) ? ' picked' : ''}` },
+    const folderCards = state.section === 'all' && !query && !picked ? folders.map((f) => {
+      const count = store.all('doc', (d) => d.folder === f.id && !d.trashed).length;
+      return el('article', { class: 'card folder-card' },
+        el('button', { class: 'open', onclick: () => { Object.assign(state, { section: 'folder', folder: f.id }); render(); } },
+          el('div', { class: 'cover' }, el('span', { class: 'page' }, icon(count ? 'folder-docs' : 'folder'))),
+          el('strong', { class: 'name', title: f.name, 'data-full': f.name }, f.name)),
+        el('div', { class: 'meta' },
+          el('span', {}, `${count} item${count === 1 ? '' : 's'}`),
+          el('button', { class: 'bare more', 'aria-label': 'More', title: 'More', onclick: (e) => folderMenu(f, e.currentTarget) }, icon('more'))));
+    }) : [];
+    grid.replaceChildren(...folderCards, ...(docs.length || folderCards.length ? docs.map((doc) => el('article', { class: `card${picked?.has(doc.id) ? ' picked' : ''}` },
       el('button', {
         class: 'open',
         'aria-pressed': picked ? String(picked.has(doc.id)) : undefined,
