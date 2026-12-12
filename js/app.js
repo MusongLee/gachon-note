@@ -55,11 +55,16 @@ async function enter(next) {
   recoverRecordings().then((count) => { if (count) toast('An interrupted recording was recovered'); }).catch(() => {});
 }
 
-function leave() {
+async function leave(erase = false) {
+  const email = user?.email;
   sync.stop();
   close?.();
   close = null;
   user = null;
+  if (erase && email) {
+    await store.wipe(email);
+    for (const key of Object.keys(localStorage)) if (/^gn\.(opened|tabs|view:)/.test(key)) localStorage.removeItem(key);
+  }
   auth.signOut();
   localStorage.removeItem('gn.trial');
   localStorage.removeItem('gn.last');

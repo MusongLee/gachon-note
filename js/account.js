@@ -1,5 +1,6 @@
 import * as sync from './sync.js';
-import { el, icon, toast, confirmDialog } from './util.js';
+import * as store from './store.js';
+import { el, icon, toast, confirmDialog, openDialog } from './util.js';
 
 const PENCIL = 'gn.pencilOnly';
 const FEEDBACK = 'https://open.kakao.com/o/sRBVtF0i';
@@ -20,6 +21,19 @@ async function clearCache() {
     console.warn(error);
     toast(error.message);
   }
+}
+
+async function signOutFlow(user, onSignOut) {
+  if (user.local) return onSignOut(false);
+  const waiting = (await store.pending()).length + (await store.blobEntries()).filter((b) => !b.uploaded).length;
+  const choice = await openDialog('Sign out?', el('p', { class: 'dialog-note' },
+    'Your notes stay in Google Drive. Erasing also removes the notes, PDFs and recordings stored on this device. Use it on a shared computer.',
+    waiting ? el('strong', {}, ` ${waiting} item${waiting === 1 ? ' has' : 's have'} not synced yet and would be lost.`) : ''), [
+    { label: 'Cancel', value: () => null },
+    { label: 'Sign Out', class: 'primary', value: () => 'keep' },
+    { label: 'Sign Out & Erase', class: 'danger', value: () => 'erase' }
+  ]);
+  if (choice) onSignOut(choice === 'erase');
 }
 
 const copyFeedback = () => navigator.clipboard.writeText(FEEDBACK).then(
@@ -55,7 +69,7 @@ function openMenu(anchor, user, onSignOut) {
       }
     }, 'Bug Report & Contact', el('small', {}, 'KakaoTalk Open Chat')),
     contact,
-    el('button', { class: 'danger', onclick: then(onSignOut) }, user.local ? 'Exit Trial Mode' : 'Sign Out'));
+    el('button', { class: 'danger', onclick: then(() => signOutFlow(user, onSignOut)) }, user.local ? 'Exit Trial Mode' : 'Sign Out'));
   const layer = el('div', { class: 'menu-layer', onclick: (e) => { if (e.target === layer) close(); } }, menu);
   document.body.append(layer);
   place();

@@ -73,11 +73,20 @@ async function tick() {
     if (!navigator.onLine) setStatus('offline');
     else if (!token()) setStatus('expired');
     else {
-      await pushBlobs();
-      await pushRecords();
-      await pull();
-      await purge();
-      setStatus((await store.pending()).length ? 'syncing' : 'synced');
+      let failure;
+      for (const step of [pushBlobs, pushRecords, pull, purge]) {
+        try {
+          await step();
+        } catch (error) {
+          if (error instanceof drive.AuthError) throw error;
+          console.warn(error);
+          failure ??= error;
+        }
+      }
+      if (failure || blobFailedAt.size) {
+        setStatus('error');
+        delay = 8000;
+      } else setStatus((await store.pending()).length ? 'syncing' : 'synced');
     }
   } catch (error) {
     console.warn(error);
@@ -88,14 +97,25 @@ async function tick() {
   schedule(again ? 400 : document.hidden ? 20000 : delay);
 }
 
+const blobFailedAt = new Map();
+
 async function pushBlobs() {
+  let failure;
   for (const entry of await store.blobEntries()) {
-    if (entry.uploaded) continue;
+    if (entry.uploaded || Date.now() - (blobFailedAt.get(entry.id) ?? 0) < 60000) continue;
     setStatus('syncing');
     const name = `gnblob-${entry.id}`;
-    if (!(await drive.list(`name = '${name}'`)).length) await drive.upload(name, entry.blob);
-    await store.addBlob(entry.blob, entry.id, true);
+    try {
+      if (!(await drive.list(`name = '${name}'`)).length) await drive.upload(name, entry.blob);
+      await store.addBlob(entry.blob, entry.id, true);
+      blobFailedAt.delete(entry.id);
+    } catch (error) {
+      if (error instanceof drive.AuthError) throw error;
+      blobFailedAt.set(entry.id, Date.now());
+      failure ??= error;
+    }
   }
+  if (failure) throw failure;
 }
 
 function chunks(records) {

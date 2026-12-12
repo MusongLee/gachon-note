@@ -365,3 +365,6 @@ button.tape-x { position: absolute; top: -7px; right: -7px; width: 18px; height:
 .crop input[type="range"] { width: 100%; }
 .options label.picker, .pop label.picker { position: relative; flex: 0 0 24px; display: block; width: 24px; height: 24px; border-radius: 50%; background: conic-gradient(#ef4444, #facc15, #4ade80, #38bdf8, #6366f1, #d946ef, #ef4444); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .12); }
 .options label.picker input[type="color"], .pop label.picker input[type="color"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.dialog-note { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--soft); }
+.dialog-note strong { color: #c8322b; font-weight: 600; }
+.dialog-actions button.danger { color: #c8322b; border-color: #f0c4c1; }

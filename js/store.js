@@ -26,6 +26,16 @@ export async function open(account) {
   for (const r of await wrap(os('records').getAll())) records.set(r.id, r);
 }
 
+export function wipe(account) {
+  db?.close();
+  db = null;
+  records.clear();
+  return new Promise((resolve) => {
+    const req = indexedDB.deleteDatabase(`gachon-note:${account}`);
+    req.onsuccess = req.onerror = req.onblocked = () => resolve();
+  });
+}
+
 export const get = (id) => {
   const r = records.get(id);
   return r && !r.del ? r : null;
